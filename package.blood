@@ -2,7 +2,7 @@
 /// services the caller provides.
 Package {
     name: "solomonar"
-    version: "0.0.1"
+    version: "0.1.0"
     // A ceiling for dependencies too, so it has to hold what `http` asks for. solomonar itself uses the
     // `http.Client`, `Clock` and `Random` services its caller provides, and its tests read fixtures/.
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

@@ -6,10 +6,10 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** all planned milestones are done, but the API is not v0.1 yet. `call` sends a typed request
+**Status:** v0.1. All planned milestones are done; the API can still change in 0.x. `call` sends a typed request
 over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed reply or an
 error that says what went wrong and whether the server may have acted. It has worked against two real
-servers, both public test services without a login: [numbers](examples/numbers/README.md) and
+servers, both public test services without a login, so the logins are tested against a stub only: [numbers](examples/numbers/README.md) and
 [vies](examples/vies/README.md).
 
 ```blood

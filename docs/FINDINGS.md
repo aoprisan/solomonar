@@ -165,7 +165,7 @@ The service's WSDL is not in the repository; `codec.blood` was written from it.
 ## What the awkward server showed (M6)
 
 Run on 2026-12-31 with `examples/vies`, against the test version of the EU's VAT number check. It stands
-in for an endpoint this library is really meant for, so the API is not called v0.1 on its account.
+in for an endpoint this library is really meant for, which may still ask for changes.
 
 - **Every fault comes with status 200**, where SOAP 1.1 requires 500. `call` looks at the body before the
   status, so nothing had to change, and there is still no quirk on `Endpoint`.
