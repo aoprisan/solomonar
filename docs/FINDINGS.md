@@ -54,9 +54,11 @@ attribute values, and an XML declaration that is not at the start.
 - **A TLS layer must be chosen (M4).** `http.Client.Reactor` and `.Live` need `tls.Tls`, which has
   no default. The choices are `tls.Unaudited` and `tls.awslc` (needs `allow_ffi`). Blood describes
   its own TLS as unaudited and not for production.
-- **`http` widens the manifest (M4).** The dependency asks for `.Clock .Fs .Net .Process .Random
-  .Scheduler` even though solomonar uses only the `http.Client` service, and it needs grants for
-  `schedule`, `tls` and `tls.io`. `caps: []` holds only until then.
+- **`http` widened the manifest (M4).** `caps` is a ceiling for dependencies too, so `package.blood`
+  now lists `.Clock .Fs .Net .Process .Random .Scheduler`, and so must whoever depends on solomonar.
+  Its own code uses only the `http.Client`, `Clock` and `Random` services of its caller.
+- **The transport repeats only GET and HEAD (M4, source).** `Client.Reactor` redials after a stale
+  pooled connection, but `fetch_retryable` leaves POST out.
 - **`ClientError.is_retryable` is not for us (M4, source).** It says yes to a 500 without looking
   at the method, and SOAP faults arrive as 500 on a POST.
 - **`max_response_bytes` defaults to 8 MiB**, and `Limits.max_bytes` uses the same number. An
@@ -112,6 +114,34 @@ Against libxml2's schema validator: 1.2 million generated texts of 13 scalar typ
 base64 text such as `-`, and refuses dates with white space around them), and two are leniencies of
 ours: `xsi:nil="false"` on an element that is not nillable, and white space inside a nil element.
 Everything written back was valid, and booleans, numbers and base64 kept their value.
+
+## Choices made in M4
+
+- A reply whose first element is `Envelope` is reported as SOAP, broken or not; anything else is
+  `NotSoap`. If the first element cannot be read, an XML content type decides, and an HTML doctype
+  overrules it.
+- A fault wins over the status, the version and headers that must be understood. An ordinary reply
+  under a non-2xx status is `BadStatus`, not accepted.
+- `charset` in the HTTP header is honoured by refusing encodings other than UTF-8, unless the body is
+  plain ASCII.
+- `mustUnderstand` headers in replies fail the call unless listed in `Endpoint.understood`. Servers with
+  WS-Security may well send a `wsse:Security` header like that; nothing here verifies one.
+- Errors never hold the URL, whose query may hold a key. Excerpts hide the password as sent, XML-escaped
+  or in a Basic header. Other spellings (URL or JSON escaping) and the text of faults are not filtered.
+- UsernameToken marks its header `mustUnderstand="1"`, sends a nonce and `Created` only with a digest,
+  and writes times to the millisecond.
+- Not there yet: caller-supplied request headers, one-way operations (a 202 with no body is `NotSoap`),
+  and quirks, which wait for a real server to show one.
+
+## How the call layer was checked
+
+- Against `http.Client.Stub` in the tests. The digest and Basic values there come from `openssl`.
+- Run: over loopback with `http.Client.Reactor` against a small Python server that recomputed each
+  digest and checked for repeated nonces. Success in both versions, a fault, an HTML 502, a dropped
+  connection, a header timeout, a redirect and a closed port each gave the expected result, and
+  each request arrived once.
+- Eleven deliberate defects in `call.blood` and `security.blood` each failed at least one test.
+- Not checked: `call` over TLS, and any real server.
 
 ## How the reader was checked
 

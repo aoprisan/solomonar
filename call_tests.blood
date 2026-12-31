@@ -1,0 +1,297 @@
+/// `call` against `http.Client.Stub`, with the made-up operation of `getmeter_tests.blood`.
+namespace solomonar
+
+priv const URL: str = "https://meters.example/soap"
+priv const PASSWORD: str = "p<&>\u{103}ss"
+
+priv fn at(version: SoapVersion, auth: Auth) -> Endpoint { Endpoint { url: URL, version, auth: auth.clone() } }
+
+priv fn plain(version: SoapVersion) -> Endpoint { at(version, .Anonymous) }
+
+priv fn token(kind: PasswordKind, lifetime: Option<u32>) -> Auth {
+    .UsernameToken { user: "ana", password: std.Redacted.new("$PASSWORD"), kind, lifetime }
+}
+
+priv fn basic(user: str) -> Auth { .Basic { user: user.clone(), password: std.Redacted.new("$PASSWORD") } }
+
+priv fn ask(endpoint: Endpoint, action: str = "urn:GetMeter") -> Result<GetMeterReply, CallError> needs { http.Client } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        try call<GetMeter, GetMeterReply>(endpoint, action, GetMeter { serial: "A-1", since: .None })
+    }
+}
+
+priv fn answer(status: u16, content_type: str, body: str) needs { http.ClientStubCtrl } {
+    let headers = http.ClientHeaders.new()
+    if content_type != "" { headers.set("Content-Type", content_type) ?? { assert false } }
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: URL }, status, headers, std.bytes.of_str(body)))
+}
+
+priv fn sent_request() -> http.ClientRequest needs { http.ClientStubCtrl } {
+    let all = http.ClientStubCtrl.requests()
+    assert all.len() == 1
+    all[0].clone()
+}
+
+priv fn sent_text(r: http.ClientRequest) -> str {
+    match r.body { .Bytes { data } => std.text.from_utf8_lossy(data), _ => { assert false; "" } }
+}
+
+priv fn failure(endpoint: Endpoint, status: u16, content_type: str, body: str) -> CallError needs { http.Client, http.ClientStubCtrl } {
+    answer(status, content_type, body)
+    match ask(endpoint) { .Err(e) => e.clone(), .Ok(_) => { assert false; .BadUrl } }
+}
+
+priv const REPLY: str = "<e:Body><GetMeterReply xmlns=\"urn:example:meters\" active=\"1\"><Serial>A-1</Serial></GetMeterReply></e:Body>"
+priv const FAULT11: str = "<e:Body><e:Fault><faultcode>e:Server</faultcode><faultstring>no</faultstring></e:Fault></e:Body>"
+
+// ---- What goes out ----
+
+test "a 1.1 request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "text/xml; charset=utf-8", env(.V11, REPLY))
+        let got = ask(Endpoint { limits: Limits { max_bytes: 5000 }, timeout: http.ClientTimeout { total_ms: 7 }, ..plain(.V11) })
+        assert got is .Ok(reply) && reply.serial == "A-1"
+        let r = sent_request()
+        assert r.method is .Post && r.url == URL && r.max_response_bytes == 5000 && r.timeout.total_ms == 7
+        assert r.headers.get("Content-Type") == .Some("text/xml; charset=utf-8")
+        assert r.headers.get("SOAPAction") == .Some("\"urn:GetMeter\"") && !r.headers.contains("Authorization")
+        let e = read_envelope(std.bytes.of_str(sent_text(r)))?
+        assert e.version is .V11 && e.headers.is_empty()
+        assert decode<GetMeter>(only_item(std.bytes.of_str(sent_text(r))))? == GetMeter { serial: "A-1", since: .None }
+    }
+}
+
+test "a 1.2 request puts the action in the content type" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "application/soap+xml", env(.V12, REPLY))
+        assert ask(plain(.V12)).is_ok()
+        let r = sent_request()
+        assert r.headers.get("Content-Type") == .Some("application/soap+xml; charset=utf-8; action=\"urn:GetMeter\"")
+        assert !r.headers.contains("SOAPAction")
+    }
+}
+
+test "no action is an empty SOAPAction in 1.1 and nothing in 1.2" {
+    for version in [SoapVersion.V11, .V12] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            answer(200, "text/xml", env(version, REPLY))
+            assert ask(plain(version), "").is_ok()
+            let h = sent_request().headers
+            if version is .V11 {
+                assert h.get("SOAPAction") == .Some("\"\"")
+            } else {
+                assert !h.contains("SOAPAction") && h.get("Content-Type") == .Some("application/soap+xml; charset=utf-8")
+            }
+        }
+    }
+}
+
+test "what cannot be sent is not sent" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for action in ["a\"b", "a\r\nX: 1", "a b", "a\\", "\u{103}"] { assert ask(plain(.V11), action) is .Err(.BadAction) }
+        assert ask(at(.V11, basic("a:b"))) is .Err(.BadUserName)
+        assert ask(at(.V11, basic("a\n"))) is .Err(.BadUserName)
+        let bad: Auth = .UsernameToken { user: "a\u{0}", password: std.Redacted.new(""), kind: .Text, lifetime: .None }
+        assert ask(at(.V11, bad)) is .Err(e) && e is .Encode { .. } && e.sent() is .No
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+// ---- Credentials ----
+
+test "basic credentials" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "text/xml", env(.V11, REPLY))
+        assert ask(at(.V11, basic("ana"))).is_ok()
+        // From `printf 'ana:p<&>ăss' | openssl base64`.
+        assert sent_request().headers.get("Authorization") == .Some("Basic YW5hOnA8Jj7Eg3Nz")
+        assert !sent_text(sent_request()).contains("Security")
+    }
+}
+
+test "the password digest agrees with openssl" {
+    let nonce: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    // From `openssl dgst -sha1 -binary | openssl base64` over the three parts.
+    assert password_digest(nonce, "2026-12-31T10:00:00.25Z", PASSWORD) == "bSzP5U3pV0TkXA73mvsY8U6s2Ig="
+}
+
+test "a username token with a digest and a timestamp" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "text/xml", env(.V11, REPLY))
+        assert ask(at(.V11, token(.Digest, .Some(300)))).is_ok()
+        let text = sent_text(sent_request())
+        assert !text.contains("ss<") && !sent_request().headers.contains("Authorization")
+        let e = read_envelope(std.bytes.of_str(text))?
+        assert e.not_understood([]) == [Name { uri: WSSE_NS, local: "Security" }]
+        let parts = e.headers[0].block.open()?.children
+        let stamp = parts[0].open()?
+        assert stamp.name.is_named(WSU_NS, "Timestamp") && stamp.children[0].name.is_named(WSU_NS, "Created")
+        assert stamp.children[0].open()?.text == "1970-01-01T00:00:00Z" && stamp.children[1].open()?.text == "1970-01-01T00:05:00Z"
+        assert parts[1].name.is_named(WSSE_NS, "UsernameToken")
+        let fields = parts[1].open()?.children
+        assert [f.name.local.clone() for f in fields] == ["Username", "Password", "Nonce", "Created"]
+        assert fields[0].open()?.text == "ana" && fields[3].name.uri == WSU_NS
+        let password = fields[1].open()?
+        assert password.text == "UgFjZ048ev8j3AC+snV3SJDab3c=" && (password.attr("", "Type") ?? "").ends_with("#PasswordDigest")
+        assert fields[2].open()?.text == "4iCoOXsdza9ueJ5qobll9A=="
+    }
+}
+
+test "a username token in plain text" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "application/soap+xml", env(.V12, REPLY))
+        assert ask(at(.V12, token(.Text, .None))).is_ok()
+        let security = read_envelope(std.bytes.of_str(sent_text(sent_request())))?.headers[0].block.open()?
+        assert security.children.len() == 1
+        let fields = security.children[0].open()?.children
+        assert fields.len() == 2 && fields[1].open()?.text == PASSWORD
+        assert (fields[1].open()?.attr("", "Type") ?? "").ends_with("#PasswordText")
+    }
+}
+
+test "times are written to the millisecond" {
+    assert created_text(std.time.Timestamp { ns: 1_999_999_999 })? == "1970-01-01T00:00:01.999Z"
+    assert created_text(std.time.Timestamp { ns: 999_999 })? == "1970-01-01T00:00:00Z"
+}
+
+test "secrets stay out of everything printed" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        // A debug page that repeats the request.
+        let page = "<html><pre>Authorization: Basic YW5hOnA8Jj7Eg3Nz, $PASSWORD, p&lt;&amp;&gt;\u{103}ss</pre></html>"
+        for auth in [basic("ana"), token(.Text, .None), token(.Digest, .None)] {
+            let endpoint = at(.V11, auth)
+            let shown = "${failure(endpoint, 500, "text/html; $PASSWORD", page)}"
+            assert shown.contains("NotSoap") && shown.contains("<REDACTED>") && !shown.contains("\u{103}ss")
+            if endpoint.auth is .Basic { .. } { assert !shown.contains("YW5hOnA8") }
+        }
+        let keyed = Endpoint { url: "https://meters.example/soap?key=hunter2", ..at(.V11, basic("ana")) }
+        assert "$keyed" == "Endpoint { url: https://meters.example/soap, version: SoapVersion.V11 }"
+        http.ClientStubCtrl.clear_routes()
+        assert !"${ask(keyed)}".contains("hunter2")
+        let odd = Endpoint { url: "ftp://meters.example/soap?key=hunter2", ..plain(.V11) }
+        assert ask(odd) is .Err(e) && e.sent() is .No && !"$e".contains("hunter2")
+    }
+}
+
+// ---- What comes back ----
+
+test "a fault is a fault under any status, content type or version" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for (status, kind) in [(500u16, "text/xml"), (200, "text/xml"), (400, "text/html"), (503, "")] {
+            let e = failure(plain(.V11), status, kind, env(.V11, FAULT11))
+            assert e is .Fault { status: s, fault } && s == status && fault.kind() is .Receiver && e.sent() is .Yes
+        }
+        // A 1.1 server refusing a 1.2 request.
+        assert failure(plain(.V12), 500, "text/xml", env(.V11, FAULT11)) is .Fault { .. }
+        // The fault says more than the header does.
+        assert failure(plain(.V11), 500, "text/xml", env(.V11, "<e:Header><h e:mustUnderstand=\"1\"/></e:Header>$FAULT11")) is .Fault { .. }
+    }
+}
+
+test "an html page is not soap, whatever it calls itself" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let page = "<!DOCTYPE html>\n<html><head><title>502 Bad\u{1b}[31m Gateway</title></head><br></html>"
+        for kind in ["text/html", "text/xml; charset=utf-8", ""] {
+            let e = failure(plain(.V11), 502, kind, page)
+            assert e is .NotSoap { status: 502, content_type, excerpt } && content_type == kind
+                && excerpt == "<!DOCTYPE html> <html><head><title>502 Bad [31m Gateway</title></head><br></html>"
+        }
+        for (kind, body) in [("text/xml", "<html><br></html>"), ("text/plain", "upstream timed out"), ("text/xml", ""), ("text/xml", " \n"), ("application/json", "{}"),
+                             ("multipart/related; type=\"application/xop+xml\"", "--b\r\n")] {
+            assert failure(plain(.V11), 503, kind, body) is .NotSoap { status: 503, .. }
+        }
+    }
+}
+
+test "an excerpt is short" {
+    let long = ""
+    for _ in 0..500 { long.push("\u{103}") }
+    let e = excerpt(.Anonymous, long)
+    assert e.char_count() == 203 && e.ends_with("...")
+    assert excerpt(.Anonymous, "  a \r\n\t b\u{0} ") == "a b"
+}
+
+test "broken soap is not mistaken for something else" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let whole = env(.V11, REPLY)
+        assert failure(plain(.V11), 200, "text/xml", whole[..whole.len() - 5]) is .Malformed { status: 200, error: .Truncated { .. } }
+        assert failure(plain(.V11), 200, "text/xml", whole[..20]) is .Malformed { error: .Truncated { .. }, .. }
+        assert failure(plain(.V11), 200, "text/xml", "<!DOCTYPE x [<!ENTITY a \"b\">]>$whole") is .Malformed { error: .Doctype { .. }, .. }
+        assert failure(plain(.V11), 200, "text/html", "<e:Envelope/>") is .NotSoap { .. }
+        let deep = Endpoint { limits: Limits { max_depth: 2 }, ..plain(.V11) }
+        assert failure(deep, 200, "text/xml", whole) is .Malformed { error: .TooDeep { .. }, .. }
+    }
+}
+
+test "every other way a reply can be wrong is its own error" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let v11 = plain(.V11)
+        assert failure(v11, 200, "text/xml", "<Envelope/>") is .BadEnvelope { error: .UnknownVersion { .. }, .. }
+        assert failure(v11, 200, "text/xml", env(.V11, "<e:Body/>")) is .BadEnvelope { error: .Missing { path: "Envelope/Body/GetMeterReply" }, .. }
+        assert failure(v11, 200, "text/xml", env(.V11, "<e:Body><a/><b/></e:Body>")) is .BadEnvelope { error: .UnexpectedElement { name, .. }, .. } && name.local == "b"
+        assert failure(v11, 200, "text/xml", env(.V12, REPLY)) is .WrongVersion { found: .V12, .. }
+        assert failure(v11, 500, "text/xml", env(.V11, REPLY)) is .BadStatus { status: 500 }
+        assert failure(v11, 200, "text/xml", env(.V11, "<e:Body><a/></e:Body>")) is .Decode { error: .Missing { path: "GetMeterReply", .. }, .. }
+        let small = Endpoint { limits: Limits { max_bytes: 50 }, ..plain(.V11) }
+        let e = failure(small, 200, "text/xml", env(.V11, REPLY))
+        assert e is .TooLarge { status: 200, max: 50 } && e.sent() is .Yes
+    }
+}
+
+test "a header that must be understood stops the call unless the endpoint lists it" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let doc = env(.V11, "<e:Header><h xmlns=\"urn:h\" e:mustUnderstand=\"1\"/></e:Header>$REPLY")
+        let name = Name { uri: "urn:h", local: "h" }
+        assert failure(plain(.V11), 200, "text/xml", doc) is .NotUnderstood { headers, .. } && headers == [name.clone()]
+        assert ask(Endpoint { understood: [name], ..plain(.V11) }).is_ok()
+    }
+}
+
+test "a charset in the header outranks the document, where it matters" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let doc = env(.V11, std.text.replace(REPLY, "A-1", "\u{103}"))
+        assert failure(plain(.V11), 200, "text/xml; charset=\"ISO-8859-2\"", doc) is .Malformed { error: .UnsupportedEncoding { encoding: "iso-8859-2" }, .. }
+        for kind in ["text/xml;charset=UTF-8", "text/xml; charset=\"utf-8\"; x=y", "text/xml"] {
+            answer(200, kind, doc)
+            assert ask(plain(.V11)).is_ok()
+        }
+        answer(200, "text/xml; charset=iso-8859-1", env(.V11, REPLY))
+        assert ask(plain(.V11)).is_ok()
+    }
+}
+
+test "transport failures say whether the server may have acted, and nothing is repeated" {
+    for (kind, want) in [
+        (http.RequestError.Connect { detail: "refused" }, Sent.No),
+        (.Dns { host: "h", detail: "" }, .No), (.Insecure, .No), (.PrivateAddress { host: "h", addr: "10.0.0.1" }, .No),
+        (.Timeout { phase: .Connect }, .No), (.Timeout { phase: .Header }, .Maybe), (.Timeout { phase: .Total }, .Maybe),
+        (.Transport { detail: "reset" }, .Maybe), (.BodyRead { detail: "reset" }, .Maybe), (.Cancelled, .Maybe),
+        (.Tls { kind: .BadCert, detail: "" }, .Maybe),
+    ] {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            http.ClientStubCtrl.on_error(.Post, .Any, kind.clone())
+            assert ask(plain(.V11)) is .Err(e) && e is .Transport { .. } && e.sent() == want
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let _ = failure(plain(.V11), 503, "text/xml", env(.V11, FAULT11))
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "any bytes at all give an error or a value" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        verify.property(seed: 47, trials: 1500) { mut t =>
+            let doc = std.bytes.of_str(env(.V11, if t.bool() { REPLY } else { FAULT11 }))
+            for _ in 0..t.pick(4) {
+                let i = t.pick(doc.len())
+                if t.bool() { doc[i] = t.draw<u8>() } else { doc.truncate(i + 1) }
+            }
+            let kind = ["text/xml", "text/html", "text/xml; charset=", "\u{103};charset=x"][t.pick(4)]
+            let r = try read_reply<GetMeterReply>(plain(.V11), 200, kind, doc)
+            "$r" != ""
+        }
+    }
+}

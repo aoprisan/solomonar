@@ -1,12 +1,21 @@
 /// `solomonar`: a SOAP 1.1 and 1.2 client. Pure functions in the middle; I/O only through
-/// services the caller provides, so the package itself asks for no host access.
+/// services the caller provides.
 Package {
     name: "solomonar"
     version: "0.0.1"
     toolchain: "0.0.28"
-    caps: []
-    // Tests read fixtures/.
-    test_caps: [.Fs]
-    deps: [Dep { name: "xml", source: .Blood }, Dep { name: "decimal", source: .Blood }]
+    // A ceiling for dependencies too, so it has to hold what `http` asks for. solomonar itself uses the
+    // `http.Client`, `Clock` and `Random` services its caller provides, and its tests read fixtures/.
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

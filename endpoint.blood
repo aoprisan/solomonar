@@ -1,0 +1,23 @@
+/// Everything that differs from one server to the next, as plain data.
+namespace solomonar
+
+/// A server's quirk becomes a named field here, with a comment saying what the server does and a test,
+/// once a real server has shown it. There are none yet.
+pub struct Endpoint {
+    pub url: str
+    pub version: SoapVersion
+    pub auth: Auth = .Anonymous
+    pub timeout: http.ClientTimeout = http.ClientTimeout.default()
+    /// `max_bytes` also bounds what is read from the network.
+    pub limits: Limits = Limits {}
+    /// Reply headers the caller knows how to handle. Any other one marked `mustUnderstand` fails the call.
+    pub understood: Vec<Name> = []
+}
+
+// Without the query, which is where keys end up, and without credentials.
+impl std.Show for Endpoint {
+    fn show(x: Self, mut s: str) {
+        let end = std.text.find(x.url, "?") ?? x.url.len()
+        s.push("Endpoint { url: ${x.url[..end]}, version: ${x.version} }")
+    }
+}

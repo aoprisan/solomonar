@@ -6,9 +6,17 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** M3. It reads and writes SOAP 1.1 and 1.2 envelopes, reads faults, and turns message bodies
-into typed values with hand-written codecs (`getmeter_tests.blood` shows one operation). It has seen
-hand-written messages only, and HTTP calls do not exist yet.
+**Status:** M4. `call` sends a typed request over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security
+UsernameToken, and returns a typed reply or an error that says what went wrong and whether the server
+may have acted. It has been tested on hand-written messages only, never against a real SOAP server.
+
+```blood
+let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version: .V11 }
+let reply = solomonar.call<GetMeter, GetMeterReply>(endpoint, "urn:GetMeter", request)?
+```
+
+The caller provides `http.Client`, and writes the codecs for its own types; `getmeter_tests.blood` shows
+one operation.
 
 ## Working on it
 
