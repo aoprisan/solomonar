@@ -1,0 +1,125 @@
+/// Who is calling: HTTP Basic, or a WS-Security UsernameToken with an optional Timestamp. Passwords are
+/// `std.Redacted`, which prints as `<REDACTED>`.
+///
+/// Both PasswordText and Basic hand the password to whoever reads the message, and PasswordDigest is
+/// SHA-1, so none of them replaces TLS.
+namespace solomonar
+
+pub const WSSE_NS: str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+pub const WSU_NS: str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
+
+priv const TOKEN_PROFILE: str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0"
+priv const BASE64_BINARY: str = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary"
+
+pub enum Auth {
+    Anonymous
+    Basic { user: str, password: std.Redacted<str> }
+    /// `lifetime` adds a Timestamp that expires that many seconds after it is made.
+    UsernameToken { user: str, password: std.Redacted<str>, kind: PasswordKind, lifetime: Option<u32> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PasswordKind { Text, Digest }
+
+/// What makes one request's security header different from the next one's.
+priv struct Stamp {
+    priv now: std.time.Timestamp
+    priv nonce: Vec<u8>
+}
+
+priv fn take_stamp() -> Stamp needs { std.sys.Clock, std.sys.Random } fails { CallError } {
+    let nonce = std.sys.Random.bytes(16) catch { _ => fail .NoRandomness }
+    Stamp { now: std.sys.Clock.wall(), nonce }
+}
+
+/// The `Authorization` value, or `None` when `auth` is not in the HTTP headers.
+priv fn basic_credentials(auth: Auth) -> Option<str> fails { CallError } {
+    let .Basic { user, password } = auth else { return .None }
+    // The first colon ends the user name (RFC 7617), so one inside it would change both halves.
+    if user.contains(":") { fail .BadUserName }
+    let pair = "$user:${password.expose()}"
+    for b in std.bytes.of_str(pair) { if b < 0x20 || b == 0x7F { fail .BadUserName } }
+    .Some("Basic ${std.enc.base64_str(std.bytes.of_str(pair), .Standard)}")
+}
+
+/// The `wsse:Security` header block, or nothing.
+priv fn write_security(auth: Auth, stamp: Stamp, version: SoapVersion, mut w: Writer) fails { EncodeError } {
+    let .UsernameToken { user, password, kind, lifetime } = auth else { return }
+    let created = created_text(stamp.now)?
+    w.start_prefixed("wsse", WSSE_NS, "Security")
+    w.must_understand(version)
+    if lifetime is .Some(seconds) {
+        let until = std.time.add(stamp.now, std.time.seconds(seconds.to_i64())) catch { std.Overflow { .. } => fail .Date }
+        w.start_prefixed("wsu", WSU_NS, "Timestamp")
+        w.field(WSU_NS, "Created", created)?
+        w.field(WSU_NS, "Expires", created_text(until)?)?
+        w.end()
+    }
+    w.start(WSSE_NS, "UsernameToken")
+    w.field(WSSE_NS, "Username", user)?
+    w.start(WSSE_NS, "Password")
+    match kind {
+        .Text => {
+            w.attr("", "Type", "$TOKEN_PROFILE#PasswordText")?
+            w.text(password.expose())?
+        }
+        .Digest => {
+            w.attr("", "Type", "$TOKEN_PROFILE#PasswordDigest")?
+            w.text(password_digest(stamp.nonce, created, password.expose()))?
+        }
+    }
+    w.end()
+    if kind is .Digest {
+        w.start(WSSE_NS, "Nonce")
+        w.attr("", "EncodingType", BASE64_BINARY)?
+        w.text(std.enc.base64_str(stamp.nonce, .Standard))?
+        w.end()
+        w.start_prefixed("wsu", WSU_NS, "Created")
+        w.text(created)?
+        w.end()
+    }
+    w.end()
+    w.end()
+}
+
+/// Base64(SHA-1(nonce + created + password)), over the nonce's bytes and not its base64 text.
+priv fn password_digest(nonce: [u8], created: str, password: str) -> str {
+    let h = std.crypto.Sha1.new()
+    h.update(nonce)
+    h.update(std.bytes.of_str(created))
+    h.update(std.bytes.of_str(password))
+    std.enc.base64_str(h.finish(), .Standard)
+}
+
+/// UTC to the millisecond: WS-Security toolkits commonly fail on finer fractions.
+priv fn created_text(t: std.time.Timestamp) -> str fails { EncodeError } {
+    let at = DateTime.from_timestamp(t)
+    let nano: u32 = at.time.nano
+    let milli = (nano / 1_000_000) * 1_000_000
+    let time = std.time.TimeOfDay { hour: at.time.hour, minute: at.time.minute, second: at.time.second, nano: std.time.Nano.check(milli) ?? 0 }
+    Scalar.to_xsd(DateTime { date: at.date, time, offset: at.offset })?
+}
+
+/// `text` with every spelling of the password that we sent, or that a page is likely to show, hidden.
+priv fn hide_secrets(auth: Auth, text: str) -> str {
+    let secrets: Vec<str> = match auth {
+        .Anonymous => []
+        .Basic { user, password } => {
+            let p = password.expose()
+            [std.enc.base64_str(std.bytes.of_str("$user:$p"), .Standard), escaped(p), "$p"]
+        }
+        .UsernameToken { password, .. } => {
+            let p = password.expose()
+            [escaped(p), "$p"]
+        }
+    }
+    let out = text.clone()
+    for s in secrets { if s != "" { out = std.text.replace(out, s, "<REDACTED>") } }
+    out
+}
+
+priv fn escaped(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    xml.escape_attr(mut out, text)
+    std.text.from_utf8_lossy(out)
+}

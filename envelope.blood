@@ -1,0 +1,183 @@
+/// SOAP 1.1 and 1.2 envelopes.
+namespace solomonar
+
+pub const SOAP11_NS: str = "http://schemas.xmlsoap.org/soap/envelope/"
+pub const SOAP12_NS: str = "http://www.w3.org/2003/05/soap-envelope"
+
+@derive(Copy, Eq, Show)
+pub enum SoapVersion { V11, V12 }
+
+/// The namespace of `Envelope`, `Header`, `Body` and `Fault`.
+pub fn SoapVersion.uri(v: SoapVersion) -> str {
+    match v { .V11 => SOAP11_NS, .V12 => SOAP12_NS }
+}
+
+/// A header block. `role` is the 1.1 `actor` or the 1.2 `role`, `""` when absent.
+@derive(Eq, Show)
+pub struct Header {
+    pub block: Fragment
+    pub must_understand: bool
+    pub role: str
+}
+
+@derive(Eq, Show)
+pub enum Body {
+    /// The body's children: one for document/literal wrapped, none for an empty reply.
+    Content { items: Vec<Fragment> }
+    Fault { fault: Fault }
+}
+
+@derive(Eq, Show)
+pub struct Envelope {
+    pub version: SoapVersion
+    pub headers: Vec<Header>
+    pub body: Body
+}
+
+/// Why a reply is not a usable envelope. `path` names the element at fault, from the root.
+@derive(Eq, Show)
+pub enum EnvelopeError {
+    Xml { error: XmlError }
+    /// Well-formed XML that is something else, such as an XHTML error page.
+    NotAnEnvelope { root: Name }
+    /// An `Envelope` in a namespace that is neither SOAP 1.1 nor 1.2.
+    UnknownVersion { uri: str }
+    Missing { path: str }
+    /// An element that may not be there: unknown, repeated or out of order.
+    UnexpectedElement { path: str, name: Name }
+    UnexpectedText { path: str }
+    /// A `mustUnderstand` that is not a boolean.
+    BadMustUnderstand { header: Name, value: str }
+}
+
+/// Reads an envelope of either version and checks its structure; the caller decides whether
+/// `version` is the one it expected.
+pub fn read_envelope(doc: [u8], limits: Limits = Limits {}) -> Envelope fails { EnvelopeError } {
+    let root = open_document(doc, limits) catch { e => fail .Xml { error: e } }
+    if root.name.local != "Envelope" { fail .NotAnEnvelope { root: root.name.clone() } }
+    let version: SoapVersion = if root.name.uri == SOAP11_NS {
+        .V11
+    } else if root.name.uri == SOAP12_NS {
+        .V12
+    } else {
+        fail .UnknownVersion { uri: root.name.uri.clone() }
+    }
+    let ns = version.uri()
+    refuse_text(root, "Envelope")?
+    let headers: Vec<Header> = []
+    let next: u64 = 0
+    if root.children.len() > 0 && root.children[0].name.is_named(ns, "Header") {
+        headers = read_headers(root.children[0], version)?
+        next = 1
+    }
+    if next == root.children.len() { fail .Missing { path: "Envelope/Body" } }
+    if !root.children[next].name.is_named(ns, "Body") {
+        fail .UnexpectedElement { path: "Envelope", name: root.children[next].name.clone() }
+    }
+    let body = read_body(root.children[next], version)?
+    for i in next + 1..root.children.len() {
+        // SOAP 1.1 section 4 allows qualified elements after the body; 1.2 allows nothing.
+        let name = root.children[i].name.clone()
+        if version is .V12 || name.uri == "" || name.uri == ns { fail .UnexpectedElement { path: "Envelope", name } }
+    }
+    Envelope { version, headers, body }
+}
+
+/// Names of the headers that forbid processing this envelope: marked `mustUnderstand`, addressed to
+/// the final receiver, and not in `understood`. SOAP requires stopping when there are any.
+pub fn Envelope.not_understood(e: Envelope, understood: [Name]) -> Vec<Name> {
+    let out: Vec<Name> = []
+    for h in e.headers {
+        if h.must_understand && is_our_role(e.version, h.role) && !understood.any({ n => n == h.block.name }) {
+            out.push(h.block.name.clone())
+        }
+    }
+    out
+}
+
+/// Writes an envelope. `header` and `body` write the children of each; a header that writes nothing
+/// is left out.
+pub fn write_envelope(version: SoapVersion, header: (mut Writer) -> () fails E, body: (mut Writer) -> () fails E) -> Vec<u8> fails E {
+    let ns = version.uri()
+    let w = Writer.new()
+    w.out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
+    w.start_prefixed("soap", ns, "Envelope")
+    close_tag(mut w)
+    let before = w.out.len()
+    w.start(ns, "Header")
+    let empty = w.out.len()
+    header(mut w)?
+    if w.out.len() == empty {
+        w.end()
+        w.out.truncate(before)
+    } else {
+        w.end()
+    }
+    w.start(ns, "Body")
+    body(mut w)?
+    w.end()
+    w.end()
+    Writer.into_bytes(move w)
+}
+
+/// Marks the header block just opened as one the receiver must understand.
+pub fn Writer.must_understand(mut w: Writer, version: SoapVersion) {
+    // "1" is the one spelling both versions accept.
+    w.attr(version.uri(), "mustUnderstand", "1") ?? ()
+}
+
+priv fn open_fragment(f: Fragment) -> Element fails { EnvelopeError } {
+    f.open() catch { e => fail .Xml { error: e } }
+}
+
+priv fn refuse_text(e: Element, path: str) fails { EnvelopeError } {
+    for b in std.bytes.of_str(e.text) {
+        if !is_space(b) { fail .UnexpectedText { path: path.clone() } }
+    }
+}
+
+priv fn read_headers(f: Fragment, version: SoapVersion) -> Vec<Header> fails { EnvelopeError } {
+    let header = open_fragment(f)?
+    refuse_text(header, "Envelope/Header")?
+    let ns = version.uri()
+    let out: Vec<Header> = []
+    for block in header.children {
+        let e = open_fragment(block)?
+        let flag = std.text.trim(e.attr(ns, "mustUnderstand") ?? "0")
+        // 1.1 allows only 0 and 1, but senders write `true`; reading it as "not marked" would be worse.
+        let must_understand = match flag {
+            "1" | "true" => true
+            "0" | "false" => false
+            _ => fail .BadMustUnderstand { header: block.name.clone(), value: flag.clone() }
+        }
+        let role = std.text.trim(e.attr(ns, if version is .V11 { "actor" } else { "role" }) ?? "")
+        out.push(Header { block: block.clone(), must_understand, role })
+    }
+    out
+}
+
+priv fn read_body(f: Fragment, version: SoapVersion) -> Body fails { EnvelopeError } {
+    let body = open_fragment(f)?
+    refuse_text(body, "Envelope/Body")?
+    for child in body.children {
+        if !child.name.is_named(version.uri(), "Fault") { continue }
+        if body.children.len() > 1 {
+            // Name the companion, not the fault.
+            let other: u64 = if body.children[0] == child { 1 } else { 0 }
+            fail .UnexpectedElement { path: "Envelope/Body", name: body.children[other].name.clone() }
+        }
+        return .Fault(read_fault(child, version)?)
+    }
+    .Content(body.children.clone())
+}
+
+/// Whether a header addressed to `role` is for the final receiver of the message, which a client
+/// reading a reply is.
+priv fn is_our_role(version: SoapVersion, role: str) -> bool {
+    if role == "" { return true }
+    match version {
+        .V11 => role == "http://schemas.xmlsoap.org/soap/actor/next"
+        .V12 => role == "http://www.w3.org/2003/05/soap-envelope/role/next"
+            || role == "http://www.w3.org/2003/05/soap-envelope/role/ultimateReceiver"
+    }
+}

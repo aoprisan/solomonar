@@ -1,0 +1,350 @@
+namespace solomonar
+
+/// Everything a reader reports, as text: `<{uri}local {uri}attr="value">`, `</{uri}local>`,
+/// `'text'`, then `.` for a clean end, `?` when it wants more, or the error.
+priv fn trace_reader(mut r: Reader) -> str {
+    let out = ""
+    try {
+        loop {
+            match r.next()? {
+                .Event { event: .Start { name, attrs } } => {
+                    out.push("<{${name.uri}}${name.local}")
+                    for a in attrs { out.push(" {${a.name.uri}}${a.name.local}=\"${a.value}\"") }
+                    out.push(">")
+                }
+                .Event { event: .End { name } } => out.push("</{${name.uri}}${name.local}>")
+                .Event { event: .Text { text } } => out.push("'$text'")
+                .NeedMore => { out.push("?"); break }
+                .Eof => { out.push("."); break }
+            }
+        }
+    } catch { e => out.push("!$e") }
+    out
+}
+
+priv fn trace_with(doc: [u8], limits: Limits) -> str {
+    let r = Reader.of_bytes(doc, limits)
+    trace_reader(mut r)
+}
+
+priv fn trace(doc: [u8]) -> str { trace_with(doc, Limits {}) }
+
+/// The error `doc` ends in. Traps, and so fails the test, when it reads cleanly.
+priv fn refusal(doc: [u8], limits: Limits = Limits {}) -> XmlError {
+    let r = Reader.of_bytes(doc, limits)
+    loop {
+        match (try r.next()) {
+            .Err(e) => return e.clone()
+            .Ok(.Eof) => { assert false; return .Empty }
+            .Ok(_) => {}
+        }
+    }
+}
+
+// ---- Namespaces ----
+
+test "prefix choice does not change what is read" {
+    let want = "<{urn:s}E><{urn:m}op {urn:m}id=\"1\">'x'</{urn:m}op></{urn:s}E>."
+    assert trace("<s:E xmlns:s=\"urn:s\"><m:op xmlns:m=\"urn:m\" m:id=\"1\">x</m:op></s:E>") == want
+    assert trace("<E xmlns=\"urn:s\" xmlns:q='urn:m'><q:op q:id='1'>x</q:op></E>") == want
+    assert trace("<E xmlns=\"urn:s\"><op xmlns=\"urn:m\" xmlns:z=\"urn:m\" z:id=\"1\">x</op></E>") == want
+}
+
+test "a redeclared prefix resolves to the inner uri, then reverts" {
+    assert trace("<p:a xmlns:p=\"urn:1\"><p:b xmlns:p=\"urn:2\"><p:c/></p:b><p:d/></p:a>")
+        == "<{urn:1}a><{urn:2}b><{urn:2}c></{urn:2}c></{urn:2}b><{urn:1}d></{urn:1}d></{urn:1}a>."
+}
+
+test "an empty-element tag takes its declarations out of scope too" {
+    assert trace("<a><b xmlns=\"urn:b\"/><c/></a>") == "<{}a><{urn:b}b></{urn:b}b><{}c></{}c></{}a>."
+    assert refusal("<a><b xmlns:p=\"urn:b\"/><p:c/></a>") == .UnboundPrefix { at: 23, prefix: "p" }
+}
+
+test "xmlns=\"\" undeclares the default namespace, then it returns" {
+    assert trace("<a xmlns=\"urn:1\"><b xmlns=\"\"><c/></b><d/></a>")
+        == "<{urn:1}a><{}b><{}c></{}c></{}b><{urn:1}d></{urn:1}d></{urn:1}a>."
+}
+
+test "the default namespace does not apply to attributes" {
+    assert trace("<a xmlns=\"urn:1\" k=\"v\"/>") == "<{urn:1}a {}k=\"v\"></{urn:1}a>."
+}
+
+test "a declaration applies to the whole tag, whatever the order" {
+    assert trace("<p:a p:k=\"v\" xmlns:p=\"urn:1\"/>") == "<{urn:1}a {urn:1}k=\"v\"></{urn:1}a>."
+}
+
+test "the same local name in another namespace is another name" {
+    let r = Reader.of_bytes("<E xmlns=\"urn:other\"/>", Limits {})
+    let .Event { event: .Start { name, .. } } = r.next()? else { assert false; return }
+    assert name.is_named("urn:other", "E")
+    assert !name.is_named("urn:s", "E")
+    assert !name.is_named("", "E")
+    assert name != Name { uri: "urn:s", local: "E" }
+}
+
+test "unbound prefixes are refused on elements and attributes" {
+    assert refusal("<p:a/>") == .UnboundPrefix { at: 0, prefix: "p" }
+    assert refusal("<a p:k=\"v\"/>") == .UnboundPrefix { at: 0, prefix: "p" }
+    assert refusal("<xmlns:a/>") == .UnboundPrefix { at: 0, prefix: "xmlns" }
+}
+
+test "the xml prefix is always bound, and only to its own uri" {
+    assert trace("<a xml:lang=\"ro\"/>") == "<{}a {http://www.w3.org/XML/1998/namespace}lang=\"ro\"></{}a>."
+    assert trace("<a xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>") == "<{}a></{}a>."
+    assert refusal("<a xmlns:xml=\"urn:x\"/>") is .BadNamespace { prefix: "xml", .. }
+    assert refusal("<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>") is .BadNamespace { prefix: "p", .. }
+    assert refusal("<a xmlns=\"http://www.w3.org/XML/1998/namespace\"/>") is .BadNamespace { prefix: "", .. }
+    assert refusal("<a xmlns:xmlns=\"urn:x\"/>") is .BadNamespace { prefix: "xmlns", .. }
+    assert refusal("<a xmlns:p=\"http://www.w3.org/2000/xmlns/\"/>") is .BadNamespace { prefix: "p", .. }
+    assert refusal("<a xmlns:p=\"\"/>") is .BadNamespace { prefix: "p", .. }
+}
+
+test "attributes that differ only in prefix are duplicates" {
+    assert refusal("<a xmlns:x=\"urn:1\" xmlns:y=\"urn:1\" x:k=\"1\" y:k=\"2\"/>")
+        == .DuplicateAttribute { at: 0, name: Name { uri: "urn:1", local: "k" } }
+    assert refusal("<a k=\"1\" k=\"2\"/>") is .Syntax { fault: .BadAttribute, .. }
+    assert trace("<a xmlns:x=\"urn:1\" xmlns:y=\"urn:2\" x:k=\"1\" y:k=\"2\" k=\"3\"/>")
+        == "<{}a {urn:1}k=\"1\" {urn:2}k=\"2\" {}k=\"3\"></{}a>."
+}
+
+test "names must be a prefix and a local name at most" {
+    for doc in ["<a:b:c/>", "<:a/>", "<a:/>", "<p:1/>", "<p:-x/>", "<p:\u{b7}x/>"] {
+        assert refusal(doc) == .BadName { at: 0 }
+    }
+    assert refusal("<?p:q?><a/>") == .BadName { at: 0 }
+    assert refusal("<a p:q:r=\"1\"/>") == .BadName { at: 3 }
+    assert trace("<\u{e9}t\u{e9}/>") == "<{}\u{e9}t\u{e9}></{}\u{e9}t\u{e9}>."
+}
+
+test "a prefix inside a value resolves where the value stands" {
+    let r = Reader.of_bytes("<f xmlns=\"urn:d\" xmlns:s=\"urn:out\"><c xmlns:s=\"urn:in\">s:Server</c>s:x</f>", Limits {})
+    assert r.resolve_prefix("s") is .None
+    assert r.resolve_prefix("") == .Some("")
+    let _ = r.next()?
+    assert r.resolve_prefix("s") == .Some("urn:out")
+    assert r.resolve_prefix("") == .Some("urn:d")
+    let _ = r.next()?
+    // The text is reported before its end tag is acted on, so the inner binding still holds.
+    assert r.next()? == .Event(.Text("s:Server"))
+    assert r.resolve_prefix("s") == .Some("urn:in")
+    let _ = r.next()?
+    assert r.resolve_prefix("s") == .Some("urn:out")
+    assert r.resolve_prefix("nope") is .None
+}
+
+// ---- Document structure ----
+
+test "tags must match as written" {
+    assert refusal("<a><b></a></b>") == .MismatchedEnd { at: 6, expected: "b", found: "a" }
+    assert refusal("<x:a xmlns:x=\"u\" xmlns:y=\"u\"></y:a>") is .MismatchedEnd { expected: "x:a", found: "y:a", .. }
+    assert refusal("</a>") == .UnexpectedEnd { at: 0 }
+    assert refusal("<a/></a>") == .UnexpectedEnd { at: 4 }
+}
+
+test "there is exactly one root, and only white space around it" {
+    assert trace("\n<!-- c --><a/>\r\n<!-- d --><?p?> ") == "<{}a></{}a>."
+    assert refusal("<a/><b/>") == .SecondRoot { at: 4 }
+    assert refusal("<a/>x") == .TextOutsideRoot { at: 4 }
+    assert refusal("x<a/>") == .TextOutsideRoot { at: 0 }
+    assert refusal("&#32;<a/>") == .TextOutsideRoot { at: 0 }
+    assert refusal("<![CDATA[ ]]><a/>") == .TextOutsideRoot { at: 0 }
+    assert refusal("") == .Empty
+    assert refusal(" <!-- only --> ") == .Empty
+}
+
+test "truncated input has its own error" {
+    for doc in ["<a>", "<a><b/>", "<a>te", "<a", "<a k=\"", "<a><![CDATA[x", "<!-- x", "<a></a", "<!DOCTYPE a ["] {
+        assert refusal(doc) is .Truncated { .. }
+    }
+}
+
+test "every doctype is refused, wherever the entities are" {
+    assert refusal("<!DOCTYPE a><a/>") == .Doctype { at: 0 }
+    assert refusal("<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>") == .Doctype { at: 21 }
+    assert refusal("<!DOCTYPE a SYSTEM \"file:///etc/passwd\"><a/>") == .Doctype { at: 0 }
+    assert refusal("<!DOCTYPE html><html><p>502</html>") == .Doctype { at: 0 }
+    assert refusal("<a><!DOCTYPE a></a>") == .Doctype { at: 3 }
+    assert refusal("<!ELEMENT a ANY><a/>") is .Syntax { fault: .BadMarkup, .. }
+}
+
+test "a failure repeats" {
+    let r = Reader.of_bytes("<a/><b/>", Limits {})
+    let _ = trace_reader(mut r)
+    assert (try r.next()) == .Err(.SecondRoot { at: 4 })
+    assert (try r.next()) == .Err(.SecondRoot { at: 4 })
+}
+
+test "pushing after finish is an error, not lost input" {
+    let r = Reader.of_bytes("<a/>", Limits {})
+    r.push(" ")
+    assert (try r.next()) == .Err(.PushAfterFinish)
+}
+
+// ---- Text, references, encoding ----
+
+test "text on either side of comments and cdata is one event" {
+    assert trace("<a>x<!-- c -->y<![CDATA[<&z]]><?p q?>w</a>") == "<{}a>'xy<&zw'</{}a>."
+    assert trace("<a><![CDATA[]]><!-- c --></a>") == "<{}a></{}a>."
+}
+
+test "references resolve once; undefined and forbidden ones are refused" {
+    assert trace("<a k=\"&lt;&#x41;\">&amp;lt;&gt;&quot;&apos;&#259;</a>") == "<{}a {}k=\"<A\">'&lt;>\"'\u{103}'</{}a>."
+    for bad in ["&nope;", "&", "&;", "&amp", "&#0;", "&#;", "&#x;", "&#xD800;", "&#x110000;", "&#X41;", "& amp;", "&LT;", "&&amp;", "&a&#13;"] {
+        assert refusal("<a>$bad</a>") == .BadReference { at: 3 }
+        assert refusal("<a k=\"$bad\"/>") == .BadReference { at: 6 }
+    }
+}
+
+test "line ends become LF; a referenced CR survives" {
+    assert trace("<a>1\r\n2\r3\n4&#13;\n5\r</a>") == "<{}a>'1\n2\n3\n4\r\n5\n'</{}a>."
+    assert trace("<a><![CDATA[1\r\n2\r3\r]]></a>") == "<{}a>'1\n2\n3\n'</{}a>."
+}
+
+test "literal white space in an attribute becomes spaces; referenced white space survives" {
+    assert trace("<a k=\"1\t2\n3\r\n4\r5&#9;6&#10;7&#13;8\"/>") == "<{}a {}k=\"1 2 3 4 5\t6\n7\r8\"></{}a>."
+}
+
+test "a byte order mark is dropped only at the very start" {
+    assert trace("\u{feff}<a>\u{feff}x</a>") == "<{}a>'\u{feff}x'</{}a>."
+    assert trace("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<a/>") == "<{}a></{}a>."
+    assert refusal("\u{feff}\u{feff}<a/>") == .TextOutsideRoot { at: 3 }
+    assert refusal(" \u{feff}<a/>") == .TextOutsideRoot { at: 0 }
+}
+
+test "the xml declaration must be for 1.x in an encoding that is read" {
+    for decl in ["version='1.0'", "version=\"1.0\" encoding=\"UTF-8\"", "version = \"1.0\" encoding='us-ascii' standalone='yes' "] {
+        assert trace("<?xml $decl?><a/>") == "<{}a></{}a>."
+    }
+    assert refusal("<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><a/>") == .UnsupportedEncoding { encoding: "ISO-8859-2" }
+    for decl in ["", "bogus", "version=\"2.0\"", "encoding=\"utf-8\"", "version=\"1.0", "version=\"1.0\"encoding=\"utf-8\"",
+                 "version=\"1.0\" standalone=\"maybe\"", "version=\"1.0\" version=\"1.0\"", "version=\"1.0\" other=\"1\""] {
+        assert refusal("<?xml $decl?><a/>") is .BadDeclaration { .. }
+    }
+}
+
+test "invalid utf-8 is refused" {
+    assert refusal(b"<a>\xc3\x28</a>") is .Syntax { fault: .InvalidUtf8, .. }
+    assert refusal(b"\xff\xfe<\x00a\x00/\x00>\x00") is .Syntax { fault: .InvalidUtf8, .. }
+}
+
+// ---- Limits ----
+
+test "excessive depth has its own error" {
+    let limits = Limits { max_depth: 3 }
+    assert trace_with("<a><a><a/></a></a>", limits).ends_with(".")
+    assert refusal("<a><a><a><a/></a></a></a>", limits) == .TooDeep { at: 9, max: 3 }
+    let deep = ""
+    for _ in 0..100_000 { deep.push("<a>") }
+    assert refusal(deep) == .TooDeep { at: 384, max: 128 }
+}
+
+test "an oversized body has its own error, whole or in pieces" {
+    let doc = "<a>12345</a>"
+    assert trace_with(doc, Limits { max_bytes: 12 }).ends_with(".")
+    for max in 0..12 {
+        assert refusal(doc, Limits { max_bytes: max }) == .TooLarge { max }
+    }
+}
+
+test "attribute and namespace counts are capped" {
+    let limits = Limits { max_attributes: 2, max_namespaces: 3 }
+    assert refusal("<a b=\"\" c=\"\" d=\"\"/>", limits) is .TooManyAttributes { max: 2, .. }
+    let two = "xmlns:p=\"u\" xmlns:q=\"u\""
+    assert refusal("<a $two><b $two/></a>", limits) is .TooManyNamespaces { max: 3, .. }
+    // The cap is on what is in scope, not on how many a document declares.
+    assert trace_with("<a><b $two/><b $two/><b $two/></a>", limits).ends_with(".")
+}
+
+// ---- Chunking ----
+
+/// Good and bad documents that between them reach every kind of token and most errors.
+priv const CORPUS: [str; 16] = [
+    "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<s:E xmlns:s=\"urn:s\"><s:B>\r\n<m xmlns='urn:m' a=\"1\r\n2\"/></s:B></s:E>\r\n",
+    "<a>x&amp;y<![CDATA[]] >&]]>\r\n\r<!-- - c -->z&#x103;</a>",
+    "<\u{e9} k='\u{1f409}'>balaur \u{1f409} \u{15f}i zmeu</\u{e9}>",
+    "<p:a xmlns:p=\"urn:1\"><p:b xmlns:p=\"urn:2\"/><p:b/></p:a><!-- x --><?p q?>",
+    "<a><b></a></b>",
+    "<a/><b/>",
+    "<a>&nope;</a>",
+    "<a>]]></a>",
+    "<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>",
+    "<a><b k=\"1\" k=\"2\"/></a>",
+    "<a><p:b/></a>",
+    "<?xml version=\"1.0\" encoding=\"latin1\"?><a/>",
+    "<a>\u{1}</a>",
+    "<a><!-- -- --></a>",
+    "<a>truncated",
+    "x<a/>",
+]
+
+priv fn trace_split(doc: [u8], cuts: [u64], limits: Limits) -> str {
+    let r = Reader.new(limits)
+    let out = ""
+    let from: u64 = 0
+    for cut in cuts {
+        r.push(doc[from..cut])
+        // Drain after every push, as a streaming caller would, dropping the `?` marks.
+        let part = trace_reader(mut r)
+        if !part.ends_with("?") { return "$out$part" }
+        out.push(part[..part.len() - 1])
+        from = cut
+    }
+    r.push(doc[from..])
+    r.finish()
+    "$out${trace_reader(mut r)}"
+}
+
+test "every way to cut a document in two or into bytes reads the same" {
+    for limits in [Limits {}, Limits { max_bytes: 20 }, Limits { max_depth: 1 }] {
+        for doc in CORPUS {
+            let bytes = std.bytes.of_str(doc)
+            let whole = trace_with(bytes, limits)
+            let each: Vec<u64> = []
+            for i in 0..bytes.len() + 1 {
+                assert trace_split(bytes, [i], limits) == whole
+                each.push(i)
+            }
+            assert trace_split(bytes, each, limits) == whole
+        }
+    }
+}
+
+priv const PIECES: [str; 28] = [
+    "<a>", "</a>", "<a/>", "<p:a xmlns:p=\"u\">", "</p:a>", "<p:b/>", "<a xmlns=\"v\" k='1\r\n2'>", "x", " ", "\r", "\n", "\r\n",
+    "&amp;", "&#13;", "&no;", "<![CDATA[", "]]>", "<!--", "-->", "<?p", "?>", "\u{103}", "\u{1f409}", "<", ">", "\"", "&", "<!DOCTYPE a>",
+]
+
+test "any chunk split of any input reads the same as the whole" {
+    verify.property(seed: 41, trials: 3000) { mut t =>
+        let doc = if t.bool() { "<a>" } else { "" }
+        for _ in 0..t.pick(14) { doc.push(PIECES[t.pick(PIECES.len())]) }
+        let bytes = std.bytes.of_str(doc)
+        let limits = Limits { max_bytes: if t.pick(4) == 0 { t.pick(40) } else { 1000 } }
+        let cuts: Vec<u64> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            at = t.uint_span(at, bytes.len())
+            cuts.push(at)
+            if cuts.len() > 40 { break }
+        }
+        trace_split(bytes, cuts, limits) == trace_with(bytes, limits)
+    }
+}
+
+test "escaped text and attributes read back unchanged" {
+    verify.property(seed: 42, trials: 1000) { mut t =>
+        let palette = ["a", "&", "<", ">", "\"", "'", " ", "\t", "\n", "\r", "]", "]]>", "&amp;", "\u{103}", "\u{1f409}"]
+        let want = ""
+        for _ in 0..t.pick(20) { want.push(palette[t.pick(palette.len())]) }
+        let doc = std.bytes.Bytes.new()
+        doc.push_str("<a k=\"")
+        xml.escape_attr(mut doc, want)
+        doc.push_str("\">")
+        xml.escape_text(mut doc, want)
+        doc.push_str("</a>")
+        let r = Reader.of_bytes(doc, Limits {})
+        let .Ok(.Event { event: .Start { attrs, .. } }) = (try r.next()) else { return false }
+        if attrs[0].value != want { return false }
+        want == "" || (try r.next()) == .Ok(.Event(.Text(want)))
+    }
+}

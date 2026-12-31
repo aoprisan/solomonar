@@ -1,0 +1,215 @@
+/// One request, one reply. Nothing here repeats a request: SOAP calls are POSTs, and doing one twice may
+/// not be the same as doing it once. Do not put `http.Client.Retry` with `retry_non_idempotent` under it.
+namespace solomonar
+
+/// How a call failed. Each kind is a different problem, and none of them shows the endpoint's URL or
+/// credentials. What a server says in a fault is passed on as it is.
+@derive(Show)
+pub enum CallError {
+    /// The request holds something XML cannot carry.
+    Encode { error: EncodeError }
+    /// The action has characters that do not belong in a URI.
+    BadAction
+    /// A Basic user name with a colon, or a control character in it or in the password.
+    BadUserName
+    /// The system gave no random bytes for a nonce.
+    NoRandomness
+    BadUrl
+    /// No reply came; `sent` says whether the server may have acted anyway.
+    Transport { kind: http.RequestError, sent: Sent }
+    /// The reply is over the endpoint's `limits.max_bytes`.
+    TooLarge { status: u16, max: u64 }
+    /// The reply is broken at the HTTP level.
+    BadReply { status: u16 }
+    /// The reply is not SOAP at all, such as a proxy's HTML error page. `excerpt` is how it starts.
+    NotSoap { status: u16, content_type: str, excerpt: str }
+    /// The reply set out to be SOAP, but is not well-formed or breaks a limit.
+    Malformed { status: u16, error: XmlError }
+    /// Well-formed, but not a valid envelope.
+    BadEnvelope { status: u16, error: EnvelopeError }
+    /// A reply in the other SOAP version that is not a fault.
+    WrongVersion { status: u16, found: SoapVersion }
+    /// The server requires these headers to be understood; see `Endpoint.understood`.
+    NotUnderstood { status: u16, headers: Vec<Name> }
+    /// An ordinary reply under an HTTP error status. One of the two is wrong, and guessing which is
+    /// not safe.
+    BadStatus { status: u16 }
+    Fault { status: u16, fault: Fault }
+    /// The reply is not the type expected.
+    Decode { status: u16, error: DecodeError }
+}
+
+/// Whether the server may have seen the request.
+@derive(Copy, Eq, Show)
+pub enum Sent {
+    /// Certainly not, so trying again is safe.
+    No
+    Maybe
+    /// It answered.
+    Yes
+}
+
+pub fn CallError.sent(e: CallError) -> Sent {
+    match e {
+        .Encode { .. } | .BadAction | .BadUserName | .NoRandomness | .BadUrl => .No
+        .Transport { sent, .. } => sent
+        _ => .Yes
+    }
+}
+
+/// Sends `request` and reads the reply. `action` is the operation's SOAPAction, `""` if it has none.
+pub fn call<Req: Xml + Message, Res: Xml + Message>(endpoint: Endpoint, action: str, request: Req) -> Res
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+    fails { CallError } {
+    let post = build_request(endpoint, action, request, take_stamp()?)?
+    let reply = http.Client.execute(post) catch { e => fail transport_error(e) }
+    read_reply<Res>(endpoint, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+}
+
+priv fn build_request<Req: Xml + Message>(endpoint: Endpoint, action: str, request: Req, stamp: Stamp) -> http.ClientRequest fails { CallError } {
+    // It goes between quotes in a header.
+    for b in std.bytes.of_str(action) { if b <= 0x20 || b >= 0x7F || b == '"' || b == '\\' { fail .BadAction } }
+    let version = endpoint.version
+    let doc = try {
+        write_envelope(version, { mut w => write_security(endpoint.auth, stamp, version, mut w)? }, { mut w => encode(request, mut w)? })?
+    } catch {
+        e => fail .Encode { error: e }
+    }
+    let credentials = basic_credentials(endpoint.auth)?
+    let headers = http.ClientHeaders.new()
+    try {
+        match endpoint.version {
+            .V11 => {
+                headers.set("Content-Type", "text/xml; charset=utf-8")?
+                headers.set("SOAPAction", "\"$action\"")?
+            }
+            .V12 => headers.set("Content-Type", if action == "" {
+                "application/soap+xml; charset=utf-8"
+            } else {
+                "application/soap+xml; charset=utf-8; action=\"$action\""
+            })?
+        }
+        if credentials is .Some(value) { headers.set("Authorization", value)? }
+    } catch {
+        // Cannot happen: everything put in a header was checked first.
+        e => fail .Transport { kind: .InvalidHeader { err: e }, sent: .No }
+    }
+    http.ClientRequest {
+        method: .Post, url: endpoint.url.clone(), headers, body: .Bytes { data: doc },
+        timeout: endpoint.timeout, max_response_bytes: endpoint.limits.max_bytes,
+    }
+}
+
+/// Makes a value or an error of what came back. The body is read before the status is judged, because
+/// faults come with an error status.
+priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, status: u16, content_type: str, body: [u8]) -> Res fails { CallError } {
+    if !starts_as_soap(content_type, body) {
+        fail .NotSoap { status, content_type: excerpt(endpoint.auth, content_type), excerpt: excerpt(endpoint.auth, std.text.from_utf8_lossy(body)) }
+    }
+    check_charset(content_type, body) catch { e => fail .Malformed { status, error: e } }
+    let envelope = read_envelope(body, endpoint.limits) catch {
+        EnvelopeError.Xml { error } => fail .Malformed { status, error }
+        e => fail .BadEnvelope { status, error: e }
+    }
+    let items = match envelope.body {
+        // In whichever version: a server that does not know ours says so in the one it knows.
+        .Fault { fault } => fail .Fault { status, fault: fault.clone() }
+        .Content { items } => items.clone()
+    }
+    if envelope.version != endpoint.version { fail .WrongVersion { status, found: envelope.version } }
+    let headers = envelope.not_understood(endpoint.understood)
+    if !headers.is_empty() { fail .NotUnderstood { status, headers } }
+    if status < 200 || status > 299 { fail .BadStatus { status } }
+    if items.is_empty() { fail .BadEnvelope { status, error: .Missing { path: "Envelope/Body/${Message.element<Res>().local}" } } }
+    if items.len() > 1 { fail .BadEnvelope { status, error: .UnexpectedElement { path: "Envelope/Body", name: items[1].name.clone() } } }
+    decode<Res>(items[0]) catch { e => fail .Decode { status, error: e } }
+}
+
+/// Whether to report trouble with `body` as broken SOAP rather than as something else. The first
+/// element decides; if there is none to read, the content type does.
+priv fn starts_as_soap(content_type: str, body: [u8]) -> bool {
+    let r = Reader.of_bytes(body, Limits { max_bytes: std.u64.MAX })
+    loop {
+        match (try r.next()) {
+            .Ok(.Event { event: .Start { name, .. } }) => return name.local == "Envelope"
+            .Ok(.Event { .. }) => {}
+            .Ok(_) => return false
+            .Err(.Empty) => return false
+            .Err(.Doctype { .. }) => return is_xml_type(content_type) && !names_html(body)
+            .Err(_) => return is_xml_type(content_type)
+        }
+    }
+}
+
+priv fn is_xml_type(content_type: str) -> bool {
+    let end = std.text.find(content_type, ";") ?? content_type.len()
+    let kind = std.text.ascii_lower_str(std.text.trim(content_type[..end]))
+    kind == "text/xml" || kind == "application/xml" || kind == "application/soap+xml"
+}
+
+/// Whether `body` has an HTML doctype near its start.
+priv fn names_html(body: [u8]) -> bool {
+    let head = if body.len() > 1024 { body[..1024] } else { body }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(head)).contains("<!doctype html")
+}
+
+/// Refuses a body that the HTTP header says is in another encoding; that header outranks the XML
+/// declaration. Plain ASCII means the same in every one a server is likely to name.
+priv fn check_charset(content_type: str, body: [u8]) fails { XmlError } {
+    let lower = std.text.ascii_lower_str(content_type)
+    let at = std.text.find(lower, "charset=") ?? { return }
+    let rest = lower[at + 8..]
+    let end = std.text.find(rest, ";") ?? rest.len()
+    let charset = std.text.replace(std.text.trim(rest[..end]), "\"", "")
+    if charset == "utf-8" || charset == "us-ascii" { return }
+    for b in body { if b >= 0x80 { fail .UnsupportedEncoding { encoding: charset } } }
+}
+
+/// The first 200 characters on one line, without secrets or control characters.
+priv fn excerpt(auth: Auth, text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    let gap = false
+    for c in hide_secrets(auth, text).chars() {
+        let u: u32 = c
+        if u <= 0x20 || (u >= 0x7F && u < 0xA0) {
+            gap = count > 0
+            continue
+        }
+        if count >= 200 {
+            out.push("...")
+            break
+        }
+        if gap {
+            out.push(" ")
+            count += 1
+        }
+        gap = false
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+priv fn transport_error(e: http.ClientError) -> CallError {
+    match e {
+        .Response { status, kind, .. } => match kind {
+            .BodyTooLarge { max, .. } => .TooLarge { status, max }
+            _ => .BadReply { status }
+        }
+        // Its text repeats the URL, which may hold a key.
+        .Request { kind: .InvalidUrl { .. }, .. } => .BadUrl
+        .Request { kind, .. } => .Transport { sent: sent_before(kind), kind: kind.clone() }
+    }
+}
+
+priv fn sent_before(kind: http.RequestError) -> Sent {
+    match kind {
+        .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } | .Dns { .. } | .Connect { .. } => .No
+        .Timeout { phase } => if phase is .Connect { .No } else { .Maybe }
+        // Only a layer that follows redirects gives these, and a server had to answer first.
+        .Downgrade { .. } | .BadRedirect { .. } | .TooManyRedirects { .. } => .Yes
+        // TLS 1.3 reports a missing client certificate after the request may have gone out.
+        .Tls { .. } | .Cancelled | .Transport { .. } | .BodyRead { .. } => .Maybe
+    }
+}

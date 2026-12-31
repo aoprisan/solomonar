@@ -1,0 +1,165 @@
+/// SOAP faults of both versions as one type.
+namespace solomonar
+
+/// A fault code or subcode. Servers often send a bare `Server` or a prefix they never declared, and
+/// the fault still has to get through: `text` is always what was sent, `name` its meaning if it has one.
+@derive(Eq, Show)
+pub struct FaultCode {
+    pub text: str
+    pub name: Option<Name>
+}
+
+/// One wording of the reason. `lang` is `""` when the sender gave none.
+@derive(Eq, Show)
+pub struct FaultReason {
+    pub lang: str
+    pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Fault {
+    pub version: SoapVersion
+    pub code: FaultCode
+    /// SOAP 1.2 `Subcode`s, outermost first. Always empty for 1.1.
+    pub subcodes: Vec<FaultCode>
+    /// At least one; exactly one for 1.1 (`faultstring`).
+    pub reasons: Vec<FaultReason>
+    /// SOAP 1.2 `Node`.
+    pub node: Option<str>
+    /// SOAP 1.2 `Role`, or 1.1 `faultactor`.
+    pub role: Option<str>
+    /// The whole `detail` or `Detail` element. `None` when absent, which is not the same as empty: in
+    /// 1.1 it says that the body was not the problem.
+    pub detail: Option<Fragment>
+}
+
+/// The standard codes under one set of names. `Other` covers application codes and codes whose
+/// namespace is not SOAP's.
+@derive(Copy, Eq, Show)
+pub enum FaultKind { Sender, Receiver, VersionMismatch, MustUnderstand, DataEncodingUnknown, Other }
+
+pub fn Fault.kind(f: Fault) -> FaultKind {
+    let .Some(name) = f.code.name else { return .Other }
+    if name.uri != f.version.uri() { return .Other }
+    match f.version {
+        .V11 => {
+            // 1.1 refines codes with dots: `Client.Authentication` is a kind of `Client`.
+            let dot = name.local.find(".") ?? name.local.len()
+            match name.local[..dot] {
+                "Client" => .Sender
+                "Server" => .Receiver
+                "VersionMismatch" => .VersionMismatch
+                "MustUnderstand" => .MustUnderstand
+                _ => .Other
+            }
+        }
+        .V12 => match name.local {
+            "Sender" => .Sender
+            "Receiver" => .Receiver
+            "VersionMismatch" => .VersionMismatch
+            "MustUnderstand" => .MustUnderstand
+            "DataEncodingUnknown" => .DataEncodingUnknown
+            _ => .Other
+        }
+    }
+}
+
+/// The first reason given, for a log line or an error message.
+pub fn Fault.message(f: Fault) -> str { if f.reasons.is_empty() { "" } else { f.reasons[0].text.clone() } }
+
+priv const FAULT: str = "Envelope/Body/Fault"
+
+priv fn read_fault(f: Fragment, version: SoapVersion) -> Fault fails { EnvelopeError } {
+    let e = open_fragment(f)?
+    refuse_text(e, FAULT)?
+    match version { .V11 => read_fault11(e)?, .V12 => read_fault12(e)? }
+}
+
+/// The parts of a 1.1 fault have no namespace, unlike everything around them.
+priv fn read_fault11(e: Element) -> Fault fails { EnvelopeError } {
+    let code = require_child(e, "", "faultcode", FAULT)?
+    let reason = require_child(e, "", "faultstring", FAULT)?
+    Fault {
+        version: .V11,
+        code: read_code(code)?,
+        subcodes: [],
+        reasons: [read_reason(reason)?],
+        node: .None,
+        role: read_uri(child(e, "", "faultactor", FAULT)?)?,
+        detail: child(e, "", "detail", FAULT)?,
+    }
+}
+
+priv const MAX_SUBCODES: u64 = 16
+
+priv fn read_fault12(e: Element) -> Fault fails { EnvelopeError } {
+    let path = "$FAULT/Code"
+    let code = open_fragment(require_child(e, SOAP12_NS, "Code", FAULT)?)?
+    let value = read_code(require_child(code, SOAP12_NS, "Value", path)?)?
+    let subcodes: Vec<FaultCode> = []
+    let inner = child(code, SOAP12_NS, "Subcode", path)?
+    while inner is .Some(f) {
+        path.push("/Subcode")
+        // Each level is read again from its parent, so an absurd chain would be slow, not just odd.
+        if subcodes.len() == MAX_SUBCODES { fail .UnexpectedElement { path, name: f.name.clone() } }
+        let sub = open_fragment(f)?
+        subcodes.push(read_code(require_child(sub, SOAP12_NS, "Value", path)?)?)
+        inner = child(sub, SOAP12_NS, "Subcode", path)?
+    }
+    let reason = open_fragment(require_child(e, SOAP12_NS, "Reason", FAULT)?)?
+    let reasons: Vec<FaultReason> = []
+    for c in reason.children {
+        if c.name.is_named(SOAP12_NS, "Text") { reasons.push(read_reason(c)?) }
+    }
+    if reasons.is_empty() { fail .Missing { path: "$FAULT/Reason/Text" } }
+    Fault {
+        version: .V12,
+        code: value,
+        subcodes,
+        reasons,
+        node: read_uri(child(e, SOAP12_NS, "Node", FAULT)?)?,
+        role: read_uri(child(e, SOAP12_NS, "Role", FAULT)?)?,
+        detail: child(e, SOAP12_NS, "Detail", FAULT)?,
+    }
+}
+
+/// The one child with this name. Children with other names are left alone: a fault with something
+/// extra in it is still worth reporting as a fault.
+priv fn child(e: Element, uri: str, local: str, path: str) -> Option<Fragment> fails { EnvelopeError } {
+    let found: Option<Fragment> = .None
+    for c in e.children {
+        if !c.name.is_named(uri, local) { continue }
+        if found.is_some() { fail .UnexpectedElement { path: path.clone(), name: c.name.clone() } }
+        found = .Some(c.clone())
+    }
+    found
+}
+
+priv fn require_child(e: Element, uri: str, local: str, path: str) -> Fragment fails { EnvelopeError } {
+    child(e, uri, local, path)? ?? { fail .Missing { path: "$path/$local" } }
+}
+
+priv fn read_reason(f: Fragment) -> FaultReason fails { EnvelopeError } {
+    let e = open_fragment(f)?
+    FaultReason { lang: e.attr(XML_NS, "lang") ?? "", text: e.text.clone() }
+}
+
+priv fn read_uri(f: Option<Fragment>) -> Option<str> fails { EnvelopeError } {
+    match f {
+        .Some(element) => .Some(std.text.trim(open_fragment(element)?.text))
+        .None => .None
+    }
+}
+
+priv fn read_code(f: Fragment) -> FaultCode fails { EnvelopeError } {
+    let text = std.text.trim(open_fragment(f)?.text)
+    let r = f.reader()
+    let _ = r.next() catch { e => fail .Xml { error: e } }
+    // Standing after the start tag, the element's own declarations are in scope.
+    let (prefix, local) = split_qualified(std.bytes.of_str(text), 0) catch {
+        XmlError.BadName { .. } => return FaultCode { text, name: .None }
+        e => fail .Xml { error: e }
+    }
+    let .Some(uri) = r.resolve_prefix(prefix) else { return FaultCode { text, name: .None } }
+    FaultCode { text, name: .Some(Name { uri, local }) }
+}

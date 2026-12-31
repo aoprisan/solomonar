@@ -1,0 +1,373 @@
+/// XML Schema built-in types as text. Each accepts exactly what the schema type allows, so a server that
+/// sends `12,5` or `yes` is noticed rather than guessed at.
+namespace solomonar
+
+/// `@derive(solomonar.Scalar)` writes it for an enumeration: see `ScalarAttrs`.
+@deriver(solomonar.derive_scalar, attrs: solomonar.ScalarAttrs)
+pub trait Scalar {
+    /// The schema type, for error messages.
+    fn xsd_name() -> str
+    /// The value, or `None` when `text` is not one. All types but `str` ignore white space around it.
+    fn from_xsd(text: str) -> Option<Self>
+    fn to_xsd(x: Self) -> str fails { EncodeError }
+}
+
+/// xs:base64Binary.
+@derive(Eq, Show)
+pub struct Base64 { pub bytes: Vec<u8> }
+
+/// Up to 14 hours either way.
+pub type OffsetMinutes = i16 where self >= -840 && self <= 840
+
+/// How far a local time is ahead of UTC.
+@derive(Copy, Eq)
+pub struct Offset { pub minutes: OffsetMinutes }
+
+/// xs:date. Schema dates may carry an offset too.
+@derive(Copy, Eq)
+pub struct Date {
+    pub date: std.time.Date
+    pub offset: Option<Offset>
+}
+
+/// xs:dateTime. With no `offset` it is a local time in a zone the sender did not name; that is not UTC,
+/// and only `to_timestamp`'s caller can say what it is. Equality compares the fields, not the instant.
+@derive(Copy, Eq)
+pub struct DateTime {
+    pub date: std.time.Date
+    pub time: std.time.TimeOfDay
+    pub offset: Option<Offset>
+}
+
+/// The instant in UTC.
+pub fn DateTime.from_timestamp(t: std.time.Timestamp) -> DateTime {
+    let utc = std.time.utc(t)
+    DateTime { date: utc.date, time: utc.time, offset: .Some(Offset { minutes: 0 }) }
+}
+
+/// The instant, or `None` without an offset or outside what `Timestamp` holds (years 1677 to 2262).
+pub fn DateTime.to_timestamp(d: DateTime) -> Option<std.time.Timestamp> {
+    let .Some(offset) = d.offset else { return .None }
+    let minutes = d.time.hour.to_i64() * 60 + d.time.minute.to_i64() - offset.minutes.to_i64()
+    let seconds = std.time.days_from_civil(d.date) * 86_400 + minutes * 60 + d.time.second.to_i64()
+    if seconds <= -9_223_372_036 || seconds >= 9_223_372_036 { return .None }
+    .Some(std.time.Timestamp { ns: seconds * 1_000_000_000 + d.time.nano.to_i64() })
+}
+
+impl std.Show for Date {
+    fn show(x: Self, mut s: str) { s.push((try Scalar.to_xsd(x)).unwrap_or("(invalid date)")) }
+}
+
+impl std.Show for DateTime {
+    fn show(x: Self, mut s: str) { s.push((try Scalar.to_xsd(x)).unwrap_or("(invalid date)")) }
+}
+
+impl Scalar for str {
+    fn xsd_name() -> str { "xs:string" }
+    fn from_xsd(text: str) -> Option<str> { .Some(text.clone()) }
+    fn to_xsd(x: str) -> str fails { EncodeError } { x.clone() }
+}
+
+impl Scalar for bool {
+    fn xsd_name() -> str { "xs:boolean" }
+    fn from_xsd(text: str) -> Option<bool> {
+        match collapse(text) {
+            "true" | "1" => .Some(true)
+            "false" | "0" => .Some(false)
+            _ => .None
+        }
+    }
+    fn to_xsd(x: bool) -> str fails { EncodeError } { if x { "true" } else { "false" } }
+}
+
+impl Scalar for i8 {
+    fn xsd_name() -> str { "xs:byte" }
+    fn from_xsd(text: str) -> Option<i8> { .Some(parse_signed(text, 0x7F)?.to_i8()) }
+    fn to_xsd(x: i8) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for i16 {
+    fn xsd_name() -> str { "xs:short" }
+    fn from_xsd(text: str) -> Option<i16> { .Some(parse_signed(text, 0x7FFF)?.to_i16()) }
+    fn to_xsd(x: i16) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for i32 {
+    fn xsd_name() -> str { "xs:int" }
+    fn from_xsd(text: str) -> Option<i32> { .Some(parse_signed(text, 0x7FFF_FFFF)?.to_i32()) }
+    fn to_xsd(x: i32) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for i64 {
+    fn xsd_name() -> str { "xs:long" }
+    fn from_xsd(text: str) -> Option<i64> { parse_signed(text, 0x7FFF_FFFF_FFFF_FFFF) }
+    fn to_xsd(x: i64) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for u8 {
+    fn xsd_name() -> str { "xs:unsignedByte" }
+    fn from_xsd(text: str) -> Option<u8> { .Some(parse_unsigned(text, 0xFF)?.to_u8()) }
+    fn to_xsd(x: u8) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for u16 {
+    fn xsd_name() -> str { "xs:unsignedShort" }
+    fn from_xsd(text: str) -> Option<u16> { .Some(parse_unsigned(text, 0xFFFF)?.to_u16()) }
+    fn to_xsd(x: u16) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for u32 {
+    fn xsd_name() -> str { "xs:unsignedInt" }
+    fn from_xsd(text: str) -> Option<u32> { .Some(parse_unsigned(text, 0xFFFF_FFFF)?.to_u32()) }
+    fn to_xsd(x: u32) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for u64 {
+    fn xsd_name() -> str { "xs:unsignedLong" }
+    fn from_xsd(text: str) -> Option<u64> { parse_unsigned(text, std.u64.MAX) }
+    fn to_xsd(x: u64) -> str fails { EncodeError } { "$x" }
+}
+
+impl Scalar for decimal.Decimal {
+    fn xsd_name() -> str { "xs:decimal" }
+    fn from_xsd(text: str) -> Option<decimal.Decimal> {
+        let t = collapse(text)
+        // `parse` also takes `1e5`, which xs:decimal does not, and `parse` rounds what does not fit.
+        let digits = false
+        for b in std.bytes.of_str(t) {
+            if is_digit(b) { digits = true } else if b != '.' && b != '+' && b != '-' { return .None }
+        }
+        if !digits { return .None }
+        .Some(decimal.Decimal.parse_exact(t) catch {
+            std.Malformed { .. } => return .None
+            std.Overflow { .. } => return .None
+            decimal.Inexact { .. } => return .None
+        })
+    }
+    fn to_xsd(x: decimal.Decimal) -> str fails { EncodeError } { x.to_str() }
+}
+
+impl Scalar for Base64 {
+    fn xsd_name() -> str { "xs:base64Binary" }
+    fn from_xsd(text: str) -> Option<Base64> {
+        // Encoders wrap long values, so white space is allowed anywhere.
+        let packed = [b for b in std.bytes.of_str(text) if !is_space(b)]
+        let bytes = std.enc.base64_decode_vec(packed, .Standard) catch { std.Malformed { .. } => return .None }
+        .Some(Base64 { bytes })
+    }
+    fn to_xsd(x: Base64) -> str fails { EncodeError } { std.enc.base64_str(x.bytes, .Standard) }
+}
+
+impl Scalar for Date {
+    fn xsd_name() -> str { "xs:date" }
+    fn from_xsd(text: str) -> Option<Date> {
+        let b = std.bytes.of_str(collapse(text))
+        let date = parse_date(b)?
+        .Some(Date { date, offset: parse_offset(b, 10)? })
+    }
+    fn to_xsd(x: Date) -> str fails { EncodeError } { "${format_date(x.date)?}${format_offset(x.offset)}" }
+}
+
+impl Scalar for DateTime {
+    fn xsd_name() -> str { "xs:dateTime" }
+    fn from_xsd(text: str) -> Option<DateTime> {
+        let b = std.bytes.of_str(collapse(text))
+        let date = parse_date(b)?
+        if b.len() < 19 || b[10] != 'T' || b[13] != ':' || b[16] != ':' { return .None }
+        let hour = two_digits(b, 11)?
+        let minute = std.time.Minute.check(two_digits(b, 14)?)?
+        let second = std.time.Second.check(two_digits(b, 17)?)?
+        let at: u64 = 19
+        let nano: u32 = 0
+        if at < b.len() && b[at] == '.' {
+            at += 1
+            let from = at
+            let unit: u32 = 100_000_000
+            while at < b.len() && is_digit(b[at]) {
+                let digit = (b[at] - '0').to_u32()
+                // Digits below a nanosecond would be lost, so only zeros may stand there.
+                if unit == 0 && digit != 0 { return .None }
+                nano += digit * unit
+                unit /= 10
+                at += 1
+            }
+            if at == from { return .None }
+        }
+        let offset = parse_offset(b, at)?
+        if hour == 24 {
+            // The end of a day is the start of the next one.
+            if minute != 0 || second != 0 || nano != 0 { return .None }
+            let next = std.time.add_days_checked(date, 1)?
+            if next.year > 9999 { return .None }
+            return .Some(DateTime { date: next, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 }, offset })
+        }
+        let time = std.time.TimeOfDay { hour: std.time.Hour.check(hour)?, minute, second, nano: std.time.Nano.check(nano)? }
+        .Some(DateTime { date, time, offset })
+    }
+    fn to_xsd(x: DateTime) -> str fails { EncodeError } {
+        let out = "${format_date(x.date)?}T${std.time.format_time(x.time)}"
+        let nano: u32 = x.time.nano
+        if nano != 0 {
+            let digits = "$nano"
+            while digits.len() < 9 { digits = "0$digits" }
+            while digits.ends_with("0") { digits = digits[..digits.len() - 1].clone() }
+            out.push(".$digits")
+        }
+        "$out${format_offset(x.offset)}"
+    }
+}
+
+/// `text` without XML white space at its ends. Other kinds, such as U+A0, are not ignorable.
+priv fn collapse(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && is_space(b[from]) { from += 1 }
+    while to > from && is_space(b[to - 1]) { to -= 1 }
+    text[from..to].clone()
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The sign and magnitude of an integer of any length that fits.
+priv fn parse_integer(text: str) -> Option<(bool, u64)> {
+    let b = std.bytes.of_str(collapse(text))
+    let i: u64 = if !b.is_empty() && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
+    if i == b.len() { return .None }
+    let negative = b[0] == '-'
+    let v: u64 = 0
+    while i < b.len() {
+        if !is_digit(b[i]) { return .None }
+        let digit = (b[i] - '0').to_u64()
+        if v > (std.u64.MAX - digit) / 10 { return .None }
+        v = v * 10 + digit
+        i += 1
+    }
+    .Some((negative, v))
+}
+
+priv fn parse_signed(text: str, max: u64) -> Option<i64> {
+    let (negative, v) = parse_integer(text)?
+    if !negative { return if v <= max { .Some(v.to_i64()) } else { .None } }
+    // The low end is one further out than the high end.
+    if v == max + 1 { return .Some(-(max.to_i64()) - 1) }
+    if v <= max { .Some(-(v.to_i64())) } else { .None }
+}
+
+priv fn parse_unsigned(text: str, max: u64) -> Option<u64> {
+    let (negative, v) = parse_integer(text)?
+    if v > max || (negative && v != 0) { .None } else { .Some(v) }
+}
+
+priv fn two_digits(b: [u8], at: u64) -> Option<u8> {
+    if at + 2 > b.len() || !is_digit(b[at]) || !is_digit(b[at + 1]) { return .None }
+    .Some((b[at] - '0') * 10 + (b[at + 1] - '0'))
+}
+
+/// `YYYY-MM-DD` at the start of `b`. Years beyond four digits, or before year 1, are not read.
+priv fn parse_date(b: [u8]) -> Option<std.time.Date> {
+    if b.len() < 10 || b[4] != '-' || b[7] != '-' { return .None }
+    let year = two_digits(b, 0)?.to_i32() * 100 + two_digits(b, 2)?.to_i32()
+    let month = std.time.Month.check(two_digits(b, 5)?)?
+    let day = std.time.Day.check(two_digits(b, 8)?)?
+    if year == 0 { return .None }
+    .Some(std.time.date(year, month, day) catch { std.Malformed { .. } => return .None })
+}
+
+/// The offset that fills `b` from `at` on. The outer `None` is a bad one, the inner one is no offset.
+priv fn parse_offset(b: [u8], at: u64) -> Option<Option<Offset>> {
+    if at == b.len() { return .Some(.None) }
+    if b[at] == 'Z' { return if at + 1 == b.len() { .Some(.Some(Offset { minutes: 0 })) } else { .None } }
+    if b.len() != at + 6 || (b[at] != '+' && b[at] != '-') || b[at + 3] != ':' { return .None }
+    let minute = two_digits(b, at + 4)?
+    if minute > 59 { return .None }
+    let total = two_digits(b, at + 1)?.to_i16() * 60 + minute.to_i16()
+    let minutes = OffsetMinutes.check(if b[at] == '-' { -total } else { total })?
+    .Some(.Some(Offset { minutes }))
+}
+
+priv fn format_date(d: std.time.Date) -> str fails { EncodeError } {
+    if d.year < 1 || d.year > 9999 || d.day > std.time.days_in_month(d.year, d.month) { fail .Date }
+    std.time.format_date(d)
+}
+
+priv fn format_offset(offset: Option<Offset>) -> str {
+    let .Some(o) = offset else { return "" }
+    let m: i16 = o.minutes
+    if m == 0 { return "Z" }
+    let size = if m < 0 { -m } else { m }
+    let time = std.time.TimeOfDay { hour: std.time.Hour((size / 60).to_u8()), minute: std.time.Minute((size % 60).to_u8()), second: 0, nano: 0 }
+    "${if m < 0 { "-" } else { "+" }}${std.time.format_time(time)[..5]}"
+}
+
+// Blood allows no impl for every `Scalar` at once, so each says that its element holds just its text.
+
+impl Xml for str {
+    fn write_xml(x: str, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> str fails { DecodeError } { c.scalar<str>()? }
+}
+
+impl Xml for bool {
+    fn write_xml(x: bool, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> bool fails { DecodeError } { c.scalar<bool>()? }
+}
+
+impl Xml for i8 {
+    fn write_xml(x: i8, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> i8 fails { DecodeError } { c.scalar<i8>()? }
+}
+
+impl Xml for i16 {
+    fn write_xml(x: i16, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> i16 fails { DecodeError } { c.scalar<i16>()? }
+}
+
+impl Xml for i32 {
+    fn write_xml(x: i32, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> i32 fails { DecodeError } { c.scalar<i32>()? }
+}
+
+impl Xml for i64 {
+    fn write_xml(x: i64, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> i64 fails { DecodeError } { c.scalar<i64>()? }
+}
+
+impl Xml for u8 {
+    fn write_xml(x: u8, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> u8 fails { DecodeError } { c.scalar<u8>()? }
+}
+
+impl Xml for u16 {
+    fn write_xml(x: u16, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> u16 fails { DecodeError } { c.scalar<u16>()? }
+}
+
+impl Xml for u32 {
+    fn write_xml(x: u32, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> u32 fails { DecodeError } { c.scalar<u32>()? }
+}
+
+impl Xml for u64 {
+    fn write_xml(x: u64, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> u64 fails { DecodeError } { c.scalar<u64>()? }
+}
+
+impl Xml for decimal.Decimal {
+    fn write_xml(x: decimal.Decimal, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> decimal.Decimal fails { DecodeError } { c.scalar<decimal.Decimal>()? }
+}
+
+impl Xml for Base64 {
+    fn write_xml(x: Base64, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> Base64 fails { DecodeError } { c.scalar<Base64>()? }
+}
+
+impl Xml for Date {
+    fn write_xml(x: Date, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> Date fails { DecodeError } { c.scalar<Date>()? }
+}
+
+impl Xml for DateTime {
+    fn write_xml(x: DateTime, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> DateTime fails { DecodeError } { c.scalar<DateTime>()? }
+}

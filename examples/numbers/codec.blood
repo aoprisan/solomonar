@@ -1,0 +1,28 @@
+/// The service's two operations, from its WSDL: document/literal, elements qualified, and an empty
+/// SOAPAction for both.
+namespace numbers
+
+/// The name of its schema, not an address: the messages mean nothing without it.
+/// Blood takes only a literal in an attribute, hence the repeats below.
+pub const NS: str = "http://www.dataaccess.com/webservicesserver/"
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToWords { @solomonar.Xml(name: "ubiNum") pub number: u64 }
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToWordsResponse { @solomonar.Xml(name: "NumberToWordsResult") pub words: str }
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToDollars { @solomonar.Xml(name: "dNum") pub amount: decimal.Decimal }
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToDollarsResponse { @solomonar.Xml(name: "NumberToDollarsResult") pub words: str }
+
+impl solomonar.Message for NumberToWords { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToWords" } } }
+impl solomonar.Message for NumberToWordsResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToWordsResponse" } } }
+impl solomonar.Message for NumberToDollars { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToDollars" } } }
+impl solomonar.Message for NumberToDollarsResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToDollarsResponse" } } }

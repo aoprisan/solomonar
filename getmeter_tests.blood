@@ -1,0 +1,230 @@
+/// Hand-written codecs for one made-up operation: what a caller of this library writes.
+namespace solomonar
+
+priv const M: str = "urn:example:meters"
+
+@derive(Eq, Show)
+priv struct GetMeter { serial: str, since: Option<DateTime> }
+
+@derive(Copy, Eq, Show)
+priv enum Quality { Measured, Estimated }
+
+@derive(Eq, Show)
+priv struct Reading { unit: Option<str>, at: DateTime, value: decimal.Decimal, quality: Quality }
+
+@derive(Eq, Show)
+priv struct GetMeterReply {
+    active: bool
+    serial: str
+    installed: Option<Date>
+    model: Option<Nillable<str>>
+    readings: Vec<Reading>
+    seal: Option<Base64>
+}
+
+impl Message for GetMeter { fn element() -> Name { Name { uri: M, local: "GetMeter" } } }
+impl Message for GetMeterReply { fn element() -> Name { Name { uri: M, local: "GetMeterReply" } } }
+
+impl Xml for GetMeter {
+    fn write_xml(x: Self, mut w: Writer) fails { EncodeError } {
+        w.field(M, "Serial", x.serial)?
+        w.optional(M, "Since", x.since)?
+    }
+    fn read_xml(mut c: Cursor) -> GetMeter fails { DecodeError } {
+        let serial = c.field<str>(M, "Serial")?
+        let since = c.optional<DateTime>(M, "Since")?
+        GetMeter { serial, since }
+    }
+}
+
+impl Scalar for Quality {
+    fn xsd_name() -> str { "Quality" }
+    fn from_xsd(text: str) -> Option<Quality> {
+        match text { "Measured" => .Some(.Measured), "Estimated" => .Some(.Estimated), _ => .None }
+    }
+    fn to_xsd(x: Quality) -> str fails { EncodeError } { match x { .Measured => "Measured", .Estimated => "Estimated" } }
+}
+
+impl Xml for Quality {
+    fn write_xml(x: Quality, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> Quality fails { DecodeError } { c.scalar<Quality>()? }
+}
+
+impl Xml for Reading {
+    fn write_xml(x: Self, mut w: Writer) fails { EncodeError } {
+        if x.unit is .Some(unit) { w.attr("", "unit", unit)? }
+        w.field(M, "At", x.at)?
+        w.field(M, "Value", x.value)?
+        w.field(M, "Quality", x.quality)?
+    }
+    fn read_xml(mut c: Cursor) -> Reading fails { DecodeError } {
+        let unit = c.attr<str>("", "unit")?
+        let at = c.field<DateTime>(M, "At")?
+        let value = c.field<decimal.Decimal>(M, "Value")?
+        let quality = c.field<Quality>(M, "Quality")?
+        Reading { unit, at, value, quality }
+    }
+}
+
+impl Xml for GetMeterReply {
+    fn write_xml(x: Self, mut w: Writer) fails { EncodeError } {
+        w.attr("", "active", Scalar.to_xsd(x.active)?)?
+        w.field(M, "Serial", x.serial)?
+        w.optional(M, "Installed", x.installed)?
+        w.optional(M, "Model", x.model)?
+        w.list(M, "Reading", x.readings)?
+        w.optional(M, "Seal", x.seal)?
+    }
+    fn read_xml(mut c: Cursor) -> GetMeterReply fails { DecodeError } {
+        let active = c.required_attr<bool>("", "active")?
+        let serial = c.field<str>(M, "Serial")?
+        let installed = c.optional<Date>(M, "Installed")?
+        let model = c.optional<Nillable<str>>(M, "Model")?
+        let readings = c.list<Reading>(M, "Reading")?
+        let seal = c.optional<Base64>(M, "Seal")?
+        GetMeterReply { active, serial, installed, model, readings, seal }
+    }
+}
+
+priv fn only_item(doc: [u8]) -> Fragment {
+    let e = read_envelope(doc) ?? { assert false; return Fragment { name: Name { uri: "", local: "" }, xml: "" } }
+    match e.body {
+        .Content { items } => { assert items.len() == 1; items[0].clone() }
+        .Fault { .. } => { assert false; Fragment { name: Name { uri: "", local: "" }, xml: "" } }
+    }
+}
+
+priv fn reply(attrs: str, inner: str) -> Fragment {
+    let doc = "<GetMeterReply xmlns=\"$M\" xmlns:xsi=\"$XSI_NS\" $attrs>$inner</GetMeterReply>"
+    Fragment { name: Name { uri: M, local: "GetMeterReply" }, xml: doc }
+}
+
+priv fn why(attrs: str, inner: str) -> DecodeError {
+    match (try decode<GetMeterReply>(reply(attrs, inner))) {
+        .Err(e) => e.clone()
+        .Ok(_) => { assert false; .UnexpectedNil { path: "" } }
+    }
+}
+
+priv const OK: str = "active=\"1\""
+priv const AT: str = "<At>2026-01-01T00:00:00</At>"
+
+test "one reply in two toolkits' spelling is one value" {
+    provide { std.sys.SystemFs } {
+        let a = decode<GetMeterReply>(only_item(std.sys.Fs.read("fixtures/synthetic/getmeter_reply_prefixed.xml")?))?
+        let b = decode<GetMeterReply>(only_item(std.sys.Fs.read("fixtures/synthetic/getmeter_reply_default.xml")?))?
+        assert a == b
+        assert a.active && a.serial == "A-1 <north>" && a.model == .Some(.Nil) && a.readings.len() == 2
+        assert a.readings[0].unit == .Some("kWh") && a.readings[1].unit is .None
+        assert a.readings[0].value == decimal.Decimal.parse("12.5")? && a.readings[0].at.offset == .Some(Offset { minutes: 180 })
+        assert a.readings[1].at.offset is .None && a.readings[1].quality is .Estimated
+        assert a.seal == .Some(Base64 { bytes: [0, 1, 2, 255] })
+    }
+}
+
+test "absent, empty and nil are three values" {
+    let absent = decode<GetMeterReply>(reply(OK, "<Serial/>"))?
+    let empty = decode<GetMeterReply>(reply(OK, "<Serial/><Model/>"))?
+    let nil = decode<GetMeterReply>(reply(OK, "<Serial/><Model xsi:nil=\"true\"/>"))?
+    let not_nil = decode<GetMeterReply>(reply(OK, "<Serial/><Model xsi:nil=\"0\"/>"))?
+    assert absent.model is .None && empty.model == .Some(.Value("")) && nil.model == .Some(.Nil) && not_nil == empty
+    for x in [absent, empty, nil] { assert decode<GetMeterReply>(sent(x)?)? == x }
+}
+
+test "a type refuses what it does not provide for" {
+    assert why(OK, "<Serial xsi:nil=\"true\"/>") == .UnexpectedNil { path: "GetMeterReply/Serial" }
+    assert why(OK, "<Serial/><Reading xsi:nil=\"true\"/>") == .UnexpectedNil { path: "GetMeterReply/Reading[1]" }
+    assert why("$OK xsi:nil=\"true\"", "") == .UnexpectedNil { path: "GetMeterReply" }
+    assert why(OK, "<Serial/><Installed/>") == .BadValue { path: "GetMeterReply/Installed", expected: "xs:date" }
+    assert why(OK, "<Serial/><Model xsi:nil=\"true\">x</Model>") == .UnexpectedText { path: "GetMeterReply/Model" }
+    assert why(OK, "<Serial/><Model xsi:nil=\"true\"><x/></Model>") is .UnexpectedElement { path: "GetMeterReply/Model", .. }
+    assert why(OK, "<Serial/><Model xsi:nil=\"no\"/>") == .BadValue { path: "GetMeterReply/Model/@nil", expected: "xs:boolean" }
+}
+
+test "errors say where, and keep the value to themselves" {
+    let r = "$AT<Value>1</Value><Quality>Measured</Quality>"
+    let e = why(OK, "<Serial/><Reading>$r</Reading><Reading>$AT<Value>secret</Value></Reading>")
+    assert e == .BadValue { path: "GetMeterReply/Reading[2]/Value", expected: "xs:decimal" } && !"$e".contains("secret")
+    assert why(OK, "<Serial/><Reading>$AT</Reading>") == .Missing { path: "GetMeterReply/Reading[1]/Value", found: .None }
+    assert why(OK, "<Installed/>") == .Missing { path: "GetMeterReply/Serial", found: .Some(Name { uri: M, local: "Installed" }) }
+    // The right name in no namespace, a common server mistake, is the wrong element.
+    assert why(OK, "<Serial xmlns=\"\"/>") == .Missing { path: "GetMeterReply/Serial", found: .Some(Name { uri: "", local: "Serial" }) }
+    assert why("", "<Serial/>") == .Missing { path: "GetMeterReply/@active", found: .None }
+    assert why("active=\"si\"", "<Serial/>") == .BadValue { path: "GetMeterReply/@active", expected: "xs:boolean" }
+    assert (try decode<GetMeter>(reply("", ""))) == .Err(.Missing { path: "GetMeter", found: .Some(Name { uri: M, local: "GetMeterReply" }) })
+}
+
+test "nothing is dropped in silence" {
+    assert why(OK, "<Serial/><Extra/>") == .UnexpectedElement { path: "GetMeterReply", name: Name { uri: M, local: "Extra" } }
+    assert why(OK, "<Serial/><Seal/><Installed>2026-01-01</Installed>") is .UnexpectedElement { .. }
+    assert why(OK, "<Serial/><Serial/>") is .UnexpectedElement { .. }
+    assert why(OK, "<Serial>a<b/></Serial>") == .UnexpectedElement { path: "GetMeterReply/Serial", name: Name { uri: M, local: "b" } }
+    assert why(OK, "x<Serial/>") == .UnexpectedText { path: "GetMeterReply" }
+    assert why(OK, "<Serial/>x") == .UnexpectedText { path: "GetMeterReply" }
+}
+
+@derive(Eq, Show)
+priv struct Open { first: str, last: Option<bool> }
+impl Message for Open { fn element() -> Name { Name { uri: "", local: "o" } } }
+impl Xml for Open {
+    fn write_xml(x: Self, mut w: Writer) fails { EncodeError } { w.field("", "a", x.first)?; w.optional("", "b", x.last)? }
+    fn read_xml(mut c: Cursor) -> Open fails { DecodeError } {
+        let first = if c.next_is("", "a")? { c.field<str>("", "a")? } else { c.field<str>("", "z")? }
+        let last = c.optional<bool>("", "b")?
+        c.skip_rest()?
+        Open { first, last }
+    }
+}
+
+priv fn open_type(xml: str) -> Result<Open, DecodeError> { try decode<Open>(Fragment { name: Name { uri: "", local: "o" }, xml: xml.clone() }) }
+
+test "a type can choose between elements and be open at the end" {
+    assert open_type("<o><z>1</z><b>1</b><c><d>t</d>u</c> <e/></o>") == .Ok(Open { first: "1", last: .Some(true) })
+    assert open_type("<o><a/></o>") == .Ok(Open { first: "", last: .None })
+    assert open_type("<o><c/></o>") is .Err(.Missing { path: "o/z", .. })
+    assert open_type("<o><a/><c/>text</o>") == .Err(.UnexpectedText { path: "o" })
+}
+
+/// `x` written into an envelope, sent as bytes and taken out again.
+priv fn sent<T: Xml + Message>(x: T) -> Fragment fails { EncodeError } {
+    only_item(write_envelope(.V11, { mut _ => }, { mut w => encode(x, mut w)? })?)
+}
+
+priv fn some_text(mut t: std.Tape) -> str {
+    let s = ""
+    for _ in 0..t.pick(6) { s.push(["<", "&", ">", "\"", "'", " ", "\n", "\r", "\t", "]]>", "\u{21b}", "\u{1f600}", "a"][t.pick(13)]) }
+    s
+}
+
+priv fn some_moment(mut t: std.Tape) -> DateTime {
+    let at = DateTime.from_timestamp(std.time.Timestamp { ns: t.draw<i64>() / 2 })
+    let offset: Option<Offset> = if t.bool() { .None } else { .Some(Offset { minutes: OffsetMinutes.check(t.pick(1681).to_i16() - 840) ?? 0 }) }
+    DateTime { date: at.date, time: at.time, offset }
+}
+
+priv fn some_reply(mut t: std.Tape) -> GetMeterReply {
+    let readings: Vec<Reading> = []
+    for _ in 0..t.pick(4) {
+        let value = decimal.Decimal.from_i64_scale(t.draw<i64>(), t.pick(20).to_u8()) ?? decimal.Decimal.ZERO
+        readings.push(Reading {
+            unit: if t.bool() { .Some(some_text(mut t)) } else { .None }, at: some_moment(mut t), value,
+            quality: if t.bool() { .Measured } else { .Estimated },
+        })
+    }
+    let day = some_moment(mut t)
+    GetMeterReply {
+        active: t.bool(), serial: some_text(mut t),
+        installed: if t.bool() { .Some(Date { date: day.date, offset: day.offset }) } else { .None },
+        model: match t.pick(3) { 0 => .None, 1 => .Some(.Nil), _ => .Some(.Value(some_text(mut t))) },
+        readings, seal: if t.bool() { .Some(Base64 { bytes: t.bytes(9) }) } else { .None },
+    }
+}
+
+test "decode(encode(x)) == x" {
+    verify.property(seed: 46, trials: 1000) { mut t =>
+        let request = GetMeter { serial: some_text(mut t), since: if t.bool() { .Some(some_moment(mut t)) } else { .None } }
+        if (try decode<GetMeter>(sent(request) ?? { return false })) != .Ok(request) { return false }
+        let x = some_reply(mut t)
+        (try decode<GetMeterReply>(sent(x) ?? { return false })) == .Ok(x)
+    }
+}

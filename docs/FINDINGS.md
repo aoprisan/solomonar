@@ -1,0 +1,233 @@
+# Findings
+
+Checked on 2026-12-31 against Blood 0.0.28 (`#de7e0ab5`, tag commit `c3b7430d145e`), Linux x86-64.
+0.0.28 was still the newest tag.
+
+"Test" means a test in this repository asserts it. "Run" means a throwaway program or test showed
+it here. "Source" means read at the tag, not executed.
+
+## The six facts
+
+| # | Claim | Verdict | Evidence |
+|---|---|---|---|
+| 1 | `xml` is a token scanner plus a writer | holds, and the list of gaps is longer (below) | test: `xml_facts_tests.blood` |
+| 2 | `Token.named` and `Token.attr` match the local name only | holds | test: `<evil:Envelope>` is `named("Envelope")` |
+| 3 | TLS is 1.3 only, no client certificates, `tls.awslc` too | holds | run for `tls.Unaudited`; source for `tls.awslc` (`tls_shim.c` sets min and max to `TLS1_3_VERSION`) |
+| 4 | `http.Client` refuses `http://` and private addresses by default | holds; a loopback proxy over `http://` needs both flags | run against local servers |
+| 5 | `http.Client.Stub` exists | holds; it serves a 500 with its body and records requests | run |
+| 6 | A package can declare its own derive | holds | run: a package-defined `@deriver` compiled and its derived function returned the field count |
+
+### Fact 3, as observed
+
+Local `openssl s_server`, private CA, `http.Client.Reactor` with both flags on:
+
+| Server | Result |
+|---|---|
+| TLS 1.3 | 200 |
+| TLS 1.2 only | `RequestError.Tls`, alert 70 (`protocol_version`) in `Phase.ServerHello` |
+| TLS 1.3 requiring a client certificate | `RequestError.Tls`, alert 116 (`certificate_required`) in `Phase.Connected` |
+
+## More the scanner leaves to us
+
+Beyond the gaps the plan listed, it also:
+
+- passes undefined entities and forbidden character references through, and `xml.decode` returns
+  them verbatim. Unchecked, `&nope;` would turn into the text `&nope;`;
+- accepts `a:b:c`, `:a`, `a:` and `p:1` as names, splitting at the last colon;
+- reports a DOCTYPE as an ordinary `Declaration` token;
+- ignores the declared encoding, so `encoding="ISO-8859-2"` is read as UTF-8;
+- rejects a repeated attribute only when the qualified names are equal, not when two prefixes
+  share a URI.
+
+And on the way out, `xml.escape_text` and `xml.escape_attr` silently drop characters XML cannot carry
+(U+0000, U+FFFE and the like). `Writer` fails with `UnwritableText` instead of sending altered data.
+
+`ns.blood` handles the reading side. The scanner itself does refuse bad UTF-8, `]]>` in text, `<` in
+attribute values, and an XML declaration that is not at the start.
+
+## What later milestones should know
+
+- **"Was it sent?" has only a partial answer (M4).** `RequestError` `InvalidUrl`, `InvalidHeader`,
+  `Insecure`, `PrivateAddress`, `Dns`, `Connect` and `Timeout { phase: .Connect }` mean nothing was
+  sent. `Transport`, `BodyRead`, `Cancelled` and the other timeouts mean unknown. So does `Tls`: the missing client
+  certificate above was reported after the handshake, when the request may already have gone out.
+- **A TLS layer must be chosen (M4).** `http.Client.Reactor` and `.Live` need `tls.Tls`, which has
+  no default. The choices are `tls.Unaudited` and `tls.awslc` (needs `allow_ffi`). Blood describes
+  its own TLS as unaudited and not for production.
+- **`http` widened the manifest (M4).** `caps` is a ceiling for dependencies too, so `package.blood`
+  now lists `.Clock .Fs .Net .Process .Random .Scheduler`, and so must whoever depends on solomonar.
+  Its own code uses only the `http.Client`, `Clock` and `Random` services of its caller.
+- **The transport repeats only GET and HEAD (M4, source).** `Client.Reactor` redials after a stale
+  pooled connection, but `fetch_retryable` leaves POST out.
+- **`ClientError.is_retryable` is not for us (M4, source).** It says yes to a 500 without looking
+  at the method, and SOAP faults arrive as 500 on a POST.
+- **`max_response_bytes` defaults to 8 MiB**, and `Limits.max_bytes` uses the same number. An
+  oversized body fails `ResponseError.BodyTooLarge`, which carries the status.
+
+- **Decode long lists with `Fragment.reader`, not `Fragment.open` (M3).** `open` copies the namespace
+  declarations in scope onto every child and stops after 8 MiB of copies.
+- **`fails E` in a closure type is built in.** It is not a type parameter, and it cannot name a
+  concrete failure type.
+
+## Choices made in M2
+
+No real server has confirmed these; the messages in `fixtures/synthetic/` are hand-written.
+
+- A 1.1 fault must have unqualified `faultcode` and `faultstring`, as the specification says. A server
+  that puts them in the SOAP namespace gets `Missing { path: "Envelope/Body/Fault/faultcode" }`. If
+  one turns up, that becomes a named quirk.
+- A fault code that is not a resolvable name (`Server`, `undeclared:Server`) does not hide the fault:
+  its text is kept and its kind is `Other`.
+- Unknown extra children of a fault are ignored; a repeated known child is refused.
+- `mustUnderstand="true"` is accepted in 1.1 too, where only `0` and `1` are legal.
+- Anything beside a `Fault` in the body is refused.
+
+## How the envelope layer was checked
+
+- 4,000 generated documents: every detached child equals the original subtree according to Python's
+  ElementTree. A property test compares the event streams inside the repo as well.
+- A written 1.2 envelope read by ElementTree gives back the names, attributes and text put in.
+- Five hostile 3-8 MB envelopes (deep subcodes, 1.9 million body items, 600,000 headers, namespace
+  amplification, one huge text) each ended within half a second and 81 MB of memory.
+- Not checked: validation against the official SOAP schemas, and any real server.
+
+## Choices made in M3
+
+- **Blood refuses an impl for every type with a trait** (`blanket_impl`). So each scalar has a four-line
+  `Xml` impl, and a caller's own enumeration needs `Scalar` plus the same four lines.
+- `Option<R>` has no `Eq` when `R` is a refinement type, hence the small `Offset` struct.
+- `decimal.Decimal.parse` accepts `1e5` and rounds what does not fit. xs:decimal has no exponent, and a
+  reading must not change silently, so `Scalar` checks the characters and uses `parse_exact`.
+- Narrower than the schema types: years 0001 to 9999, nine decimals of a second, decimals of 28-29
+  digits. Anything beyond is a `BadValue`, never a rounded value.
+- `DateTime` without an offset is not UTC: `to_timestamp` returns `None` for it.
+- Children are read in schema order (`xs:sequence`), and leftovers are errors. `Cursor.skip_rest` is
+  for types open to extension. Unknown attributes are ignored, `xsi:type` among them.
+- `BadValue` carries the path and the schema type, not the text, which may be personal data.
+- Not there yet: xs:float, xs:double, xs:time, xs:duration, xs:QName, xs:hexBinary and `xs:all`. Add one
+  when an endpoint needs it.
+
+## How scalars and codecs were checked
+
+Against libxml2's schema validator: 1.2 million generated texts of 13 scalar types and 60,000 generated
+`GetMeterReply` messages. Apart from the limits above, two differences are libxml2's own (it takes
+base64 text such as `-`, and refuses dates with white space around them), and two are leniencies of
+ours: `xsi:nil="false"` on an element that is not nillable, and white space inside a nil element.
+Everything written back was valid, and booleans, numbers and base64 kept their value.
+
+## Choices made in M4
+
+- A reply whose first element is `Envelope` is reported as SOAP, broken or not; anything else is
+  `NotSoap`. If the first element cannot be read, an XML content type decides, and an HTML doctype
+  overrules it.
+- A fault wins over the status, the version and headers that must be understood. An ordinary reply
+  under a non-2xx status is `BadStatus`, not accepted.
+- `charset` in the HTTP header is honoured by refusing encodings other than UTF-8, unless the body is
+  plain ASCII.
+- `mustUnderstand` headers in replies fail the call unless listed in `Endpoint.understood`. Servers with
+  WS-Security may well send a `wsse:Security` header like that; nothing here verifies one.
+- Errors never hold the URL, whose query may hold a key. Excerpts hide the password as sent, XML-escaped
+  or in a Basic header. Other spellings (URL or JSON escaping) and the text of faults are not filtered.
+- UsernameToken marks its header `mustUnderstand="1"`, sends a nonce and `Created` only with a digest,
+  and writes times to the millisecond.
+- Not there yet: caller-supplied request headers, one-way operations (a 202 with no body is `NotSoap`),
+  and quirks, which wait for a real server to show one.
+
+## How the call layer was checked
+
+- Against `http.Client.Stub` in the tests. The digest and Basic values there come from `openssl`.
+- Run: over loopback with `http.Client.Reactor` against a small Python server that recomputed each
+  digest and checked for repeated nonces. Success in both versions, a fault, an HTML 502, a dropped
+  connection, a header timeout, a redirect and a closed port each gave the expected result, and
+  each request arrived once.
+- Eleven deliberate defects in `call.blood` and `security.blood` each failed at least one test.
+- Not checked: `call` over TLS, and any real server.
+
+## What the first real server showed (M5)
+
+Run on 2026-12-31 with `examples/numbers`, Caddy 2.11.9 as the TLS proxy, and a public test service.
+
+- Both operations worked in both SOAP versions. The service's own schema accepts our requests and its
+  replies. Its recorded faults, status 500 in both versions, are read as faults.
+- **It speaks TLS 1.2 only.** `openssl s_client -tls1_3` is reset, `-tls1_2` connects and verifies. So
+  the very first server tried already needs the TLS proxy.
+- **The proxy must send the right `Host`.** With `host:443` the server answers 301 and an HTML page,
+  which came back as `NotSoap` with that page in the excerpt. Caddy's `--change-host-header` does this.
+- Its 1.2 fault has no `xml:lang`, which SOAP 1.2 requires. We read it with an empty `lang`.
+- It answers nonsense for a number that is not one (`abc` gives "fifteen million..." with a 200), and
+  puts "number too large" in an ordinary reply. Typed requests rule out the first, not the second.
+- It drops requests whose `User-Agent` is curl's; Blood sends `User-Agent: blood`.
+- No change to solomonar was needed, and no quirk.
+- Not checked: `call` with Blood's own TLS, authentication and `mustUnderstand` against a real server.
+
+The service's WSDL is not in the repository; `codec.blood` was written from it.
+
+## What the awkward server showed (M6)
+
+Run on 2026-12-31 with `examples/vies`, against the test version of the EU's VAT number check. It stands
+in for an endpoint this library is really meant for, which may still ask for changes.
+
+- **Every fault comes with status 200**, where SOAP 1.1 requires 500. `call` looks at the body before the
+  status, so nothing had to change, and there is still no quirk on `Endpoint`.
+- **It breaks its own schema**: `traderCompanyType` is `000` or `---`, which its pattern forbids. A field
+  should be as strict as the server is, not as the WSDL is, so that one is a `str`.
+- Error codes are the fault's message (`MS_UNAVAILABLE`), in more than one spelling: `INVALID_INPUT`,
+  `Invalid_input`. `Fault.message()` is what to match on.
+- An unknown operation is answered with an empty 404, and SOAP 1.2 with an empty 400. Both are `NotSoap`
+  with an empty excerpt.
+- **The API gained enumerations**: `@derive(solomonar.Scalar, solomonar.Xml)` on an enum. By hand, its
+  `matchCode` took two impls that say nothing but the values.
+- **Blood's own TLS 1.3 works against this server**, with its real certificate, and refuses a self-signed
+  one for the same name before sending the request. The calls went through a tunnel that only passes
+  bytes on, as the build machine has no direct way out.
+- Its schema accepts our requests, non-ASCII text and `&` included.
+- Not checked: a trusted certificate for another name (the servers tried hang up first). Nor, against a real
+  server, Basic, UsernameToken and a `mustUnderstand` header in a reply.
+
+## Choices made in M7
+
+Done before M6. The four codecs of M5 held nothing but names and
+types, which was the condition for it.
+
+- `@derive(solomonar.Xml)` covers structs: attributes, required, optional and repeated elements. Choices
+  and open types stay hand-written, and mix with derived ones. Enumerations were added in M6.
+- XML names are taken letter for letter, from `name` or the field. There is no automatic casing, so each
+  name on the wire can be searched for.
+- Refused at compile time: no namespace given, two fields with one name, a name XML does not allow, a
+  repeated attribute, enums with fields, generic types, unknown keys.
+- **Blood takes only a literal in an attribute**, not a constant, so each struct repeats its namespace.
+- `Message` is still one line by hand.
+
+**How it was checked:** derived twins of the GetMeter types give the same bytes as the hand-written
+codecs for 1,000 random replies, and the same result or error for some 1,600 made-up ones. Twelve
+deliberate mistakes in the deriver were each caught by a test. The real service of M5 accepts the
+derived requests, by its own schema too.
+
+## Choices made for wsdl2blood
+
+A separate program, so the library knows nothing of WSDL. It covers the schema features listed in
+[ENDPOINTS.md](ENDPOINTS.md) and the scalars solomonar already had.
+
+- It refuses what it does not know, rather than leaving it out. A policy may ask for a signature, and code
+  that ignores one would look finished.
+- A WSDL is someone else's text: names are cut to ASCII letters and digits, values are escaped, and
+  documentation stays on one comment line.
+- Enumeration values that are numbers become `V1`, `V2`, with the documentation as comment.
+
+**How it was checked:** the code for `fixtures/synthetic/meters.wsdl` is checked in and compiled with the
+tests. libxml2 accepted 400 messages it wrote, against that file's schema. The code made from the real WSDLs
+of `numbers` and `vies-test` got correct answers from both servers without an edit. Fifteen deliberate
+mistakes in the generator were each caught by a test.
+
+## How the reader was checked
+
+- Every document in the test corpus reads the same whole, cut in two at every byte, and fed one
+  byte at a time; a property test does the same for random input.
+- Compared with Python's expat on 1,000,000 generated documents (seeds 1-5; random fragments,
+  well-formed trees and mutated trees): same events or both refuse. This
+  found one bug, `&&amp;` being accepted, now fixed and tested. The harness is not in the repo.
+- Five hostile 7-8 MB inputs (many small elements, 250 prefixes in scope, 250 attributes per tag,
+  CRLF text, CDATA runs) each took under a second.
+
+Deliberately stricter than XML 1.0: any DOCTYPE is refused, and only UTF-8 and US-ASCII are read.
+An endpoint that answers in another encoding would need a decoder first.

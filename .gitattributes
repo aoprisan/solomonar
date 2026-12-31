@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Fixtures are compared byte for byte (CRLF and BOM matter).
+fixtures/** -text

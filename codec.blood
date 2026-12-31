@@ -1,0 +1,266 @@
+/// Typed values to and from elements.
+///
+/// Three things a server can do with a field stay apart all the way into the type:
+///
+/// | On the wire | Field type | Value |
+/// |---|---|---|
+/// | no element | `Option<T>` | `.None` |
+/// | `<a/>` | `T` | whatever `T` makes of empty text: `""`, or an error for a number |
+/// | `<a xsi:nil="true"/>` | `Nillable<T>` | `.Nil` |
+///
+/// A type that does not provide for one of them refuses it. An element that is both optional and nillable
+/// is an `Option<Nillable<T>>`.
+namespace solomonar
+
+pub const XSI_NS: str = "http://www.w3.org/2001/XMLSchema-instance"
+
+/// What goes inside an element: its attributes and its content, but not its name, which belongs to
+/// whoever contains it.
+///
+/// Attributes that `read_xml` does not ask for are ignored, elements and text are not.
+///
+/// `@derive(solomonar.Xml)` writes it for a struct: see `XmlAttrs`.
+@deriver(solomonar.derive_xml, attrs: solomonar.XmlAttrs)
+pub trait Xml {
+    /// `w` stands in the element's open start tag, so attributes come first.
+    fn write_xml(x: Self, mut w: Writer) fails { EncodeError }
+    /// `c` stands inside the element. Everything there has to be read; what is left over is an error.
+    fn read_xml(mut c: Cursor) -> Self from {} fails { DecodeError }
+}
+
+/// A type that is a whole message: an `Xml` with a global element of its own.
+pub trait Message {
+    fn element() -> Name
+}
+
+/// An element that may say it has no value.
+@derive(Copy, Eq, Show)
+pub enum Nillable<T> {
+    Nil
+    Value { value: T }
+}
+
+/// Why an element is not the type expected. `path` runs from the message's element, with positions from
+/// 1 in lists: `Reply/Reading[2]/Value`. Values are left out on purpose, as they may be personal data.
+@derive(Eq, Show)
+pub enum DecodeError {
+    Xml { error: XmlError }
+    /// A required element is not where it should be. `found` is what stands there, if anything.
+    Missing { path: str, found: Option<Name> }
+    /// An element nobody asked for, or out of its place in the sequence.
+    UnexpectedElement { path: str, name: Name }
+    UnexpectedText { path: str }
+    /// `xsi:nil="true"` on an element that has to have a value.
+    UnexpectedNil { path: str }
+    /// Text that is not a value of the schema type `expected`.
+    BadValue { path: str, expected: str }
+}
+
+priv struct Level {
+    priv label: str
+    priv attrs: Vec<Attr>
+    priv nil: bool
+    priv nil_handled: bool
+}
+
+priv enum Ahead {
+    Unread
+    Child { name: Name, attrs: Vec<Attr> }
+    Close
+}
+
+/// Reads the children of an element in the order the schema gives them (`xs:sequence`).
+pub struct Cursor {
+    priv r: Reader
+    priv levels: Vec<Level>
+    priv ahead: Ahead
+}
+
+/// Reads `f` as a `T`, checking its name first.
+pub fn decode<T: Xml + Message>(f: Fragment) -> T fails { DecodeError } {
+    let c = Cursor { r: f.reader(), levels: [], ahead: .Unread }
+    let name = Message.element<T>()
+    c.field<T>(name.uri, name.local)?
+}
+
+/// Writes `x` as an element of its own.
+pub fn encode<T: Xml + Message>(x: T, mut w: Writer) fails { EncodeError } {
+    let name = Message.element<T>()
+    w.field(name.uri, name.local, x)?
+}
+
+/// A required element.
+pub fn Cursor.field<T: Xml>(mut c: Cursor, uri: str, local: str) -> T fails { DecodeError } {
+    if !c.next_is(uri, local)? {
+        let found: Option<Name> = if c.ahead is .Child { name, .. } { .Some(name.clone()) } else { .None }
+        fail .Missing { path: path_to(c, local), found }
+    }
+    read_child<T>(mut c, local)?
+}
+
+/// An element that may be absent (`minOccurs="0"`).
+pub fn Cursor.optional<T: Xml>(mut c: Cursor, uri: str, local: str) -> Option<T> fails { DecodeError } {
+    if !c.next_is(uri, local)? { return .None }
+    .Some(read_child<T>(mut c, local)?)
+}
+
+/// Every element of this name that follows, from none to any number (`maxOccurs`).
+pub fn Cursor.list<T: Xml>(mut c: Cursor, uri: str, local: str) -> Vec<T> fails { DecodeError } {
+    let out: Vec<T> = []
+    while c.next_is(uri, local)? {
+        out.push(read_child<T>(mut c, "$local[${out.len() + 1}]")?)
+    }
+    out
+}
+
+/// Whether the next child has this name; for `xs:choice`.
+pub fn Cursor.next_is(mut c: Cursor, uri: str, local: str) -> bool fails { DecodeError } {
+    look_ahead(mut c)?
+    c.ahead is .Child { name, .. } && name.is_named(uri, local)
+}
+
+/// An attribute of the element the cursor is in; `""` is the usual, unprefixed kind.
+pub fn Cursor.attr<T: Scalar>(c: Cursor, uri: str, local: str) -> Option<T> fails { DecodeError } {
+    if c.levels.is_empty() { return .None }
+    for a in c.levels[c.levels.len() - 1].attrs {
+        if !a.name.is_named(uri, local) { continue }
+        let value = T.from_xsd(a.value) ?? { fail .BadValue { path: path_to(c, "@$local"), expected: T.xsd_name() } }
+        return .Some(value)
+    }
+    .None
+}
+
+pub fn Cursor.required_attr<T: Scalar>(c: Cursor, uri: str, local: str) -> T fails { DecodeError } {
+    c.attr<T>(uri, local)? ?? { fail .Missing { path: path_to(c, "@$local"), found: .None } }
+}
+
+/// The element's text, which must be all there is in it.
+pub fn Cursor.text(mut c: Cursor) -> str fails { DecodeError } {
+    refuse_nil(c)?
+    let out = ""
+    loop {
+        match pull(mut c)? {
+            .Text { text } => out.push(text)
+            .Start { name, .. } => fail .UnexpectedElement { path: path_of(c), name: name.clone() }
+            .End { .. } => {
+                c.ahead = .Close
+                return out
+            }
+        }
+    }
+}
+
+/// The element's text as a `T`. A type of your own that is just text, such as an enumeration, implements
+/// `Scalar` and then `Xml` with this and `Writer.scalar`.
+pub fn Cursor.scalar<T: Scalar>(mut c: Cursor) -> T fails { DecodeError } {
+    let text = c.text()?
+    T.from_xsd(text) ?? { fail .BadValue { path: path_of(c), expected: T.xsd_name() } }
+}
+
+/// Drops the children not read yet, for a type that is open to extension (`xs:any`).
+pub fn Cursor.skip_rest(mut c: Cursor) fails { DecodeError } {
+    while true {
+        look_ahead(mut c)?
+        if c.ahead is .Close { return }
+        c.ahead = .Unread
+        let depth: u64 = 1
+        while depth > 0 {
+            match pull(mut c)? {
+                .Start { .. } => depth += 1
+                .End { .. } => depth -= 1
+                .Text { .. } => {}
+            }
+        }
+    }
+}
+
+pub fn Writer.scalar<T: Scalar>(mut w: Writer, x: T) fails { EncodeError } { w.text(T.to_xsd(x)?)? }
+
+pub fn Writer.field<T: Xml>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } {
+    w.start(uri, local)
+    T.write_xml(x, mut w)?
+    w.end()
+}
+
+/// Nothing at all for `.None`.
+pub fn Writer.optional<T: Xml>(mut w: Writer, uri: str, local: str, x: Option<T>) fails { EncodeError } {
+    if x is .Some(v) { w.field<T>(uri, local, v)? }
+}
+
+pub fn Writer.list<T: Xml>(mut w: Writer, uri: str, local: str, xs: [T]) fails { EncodeError } {
+    for x in xs { w.field<T>(uri, local, x)? }
+}
+
+impl<T: Xml> Xml for Nillable<T> {
+    fn write_xml(x: Nillable<T>, mut w: Writer) fails { EncodeError } {
+        match x {
+            .Nil => w.attr(XSI_NS, "nil", "true")?
+            .Value { value } => T.write_xml(value, mut w)?
+        }
+    }
+    fn read_xml(mut c: Cursor) -> Nillable<T> fails { DecodeError } {
+        let here = c.levels.len() - 1
+        if c.levels[here].nil {
+            c.levels[here].nil_handled = true
+            return .Nil
+        }
+        .Value(T.read_xml(mut c)?)
+    }
+}
+
+/// Reads the child just looked at, down to its end tag.
+priv fn read_child<T: Xml>(mut c: Cursor, label: str) -> T fails { DecodeError } {
+    let .Child { attrs, .. } = std.mem.replace(mut c.ahead, .Unread) else { fail .Missing { path: path_to(c, label), found: .None } }
+    let nil = false
+    for a in attrs {
+        if a.name.is_named(XSI_NS, "nil") {
+            nil = Scalar.from_xsd<bool>(a.value) ?? { fail .BadValue { path: path_to(c, "$label/@nil"), expected: "xs:boolean" } }
+        }
+    }
+    c.levels.push(Level { label: label.clone(), attrs: attrs.clone(), nil, nil_handled: false })
+    let value = T.read_xml(mut c)?
+    look_ahead(mut c)?
+    if c.ahead is .Child { name, .. } { fail .UnexpectedElement { path: path_of(c), name: name.clone() } }
+    c.levels.truncate(c.levels.len() - 1)
+    c.ahead = .Unread
+    value
+}
+
+/// Finds the next child or the end of this element. Only white space may stand before it.
+priv fn look_ahead(mut c: Cursor) fails { DecodeError } {
+    // Before anything else, or a nil element would be reported as lacking its first child.
+    refuse_nil(c)?
+    if !(c.ahead is .Unread) { return }
+    loop {
+        match pull(mut c)? {
+            .Text { text } => for b in std.bytes.of_str(text) { if !is_space(b) { fail .UnexpectedText { path: path_of(c) } } }
+            .Start { name, attrs } => {
+                c.ahead = .Child { name: name.clone(), attrs: attrs.clone() }
+                return
+            }
+            .End { .. } => {
+                c.ahead = .Close
+                return
+            }
+        }
+    }
+}
+
+priv fn pull(mut c: Cursor) -> Event fails { DecodeError } {
+    // An element read to its end stays closed until its parent moves on.
+    if c.ahead is .Close { return .End { name: Name { uri: "", local: "" } } }
+    match (c.r.next() catch { e => fail .Xml { error: e } }) {
+        .Event { event } => event.clone()
+        .NeedMore | .Eof => fail .Xml { error: .Empty }
+    }
+}
+
+priv fn refuse_nil(c: Cursor) fails { DecodeError } {
+    if c.levels.is_empty() { return }
+    let here = c.levels[c.levels.len() - 1]
+    if here.nil && !here.nil_handled { fail .UnexpectedNil { path: path_of(c) } }
+}
+
+priv fn path_of(c: Cursor) -> str { std.text.join([l.label.clone() for l in c.levels], "/") }
+
+priv fn path_to(c: Cursor, label: str) -> str { if c.levels.is_empty() { label.clone() } else { "${path_of(c)}/$label" } }

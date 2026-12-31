@@ -1,0 +1,90 @@
+namespace solomonar
+
+priv fn written(move w: Writer) -> str { std.text.from_utf8_lossy(Writer.into_bytes(move w)) }
+
+test "namespaces are declared once, where needed" {
+    let w = Writer.new()
+    w.start("urn:a", "r")
+    w.start("urn:a", "x")
+    w.end()
+    w.start("urn:b", "y")
+    w.start("urn:a", "z")
+    w.end()
+    w.end()
+    w.start("", "bare")
+    w.start("", "too")
+    w.end()
+    w.end()
+    w.end()
+    assert written(move w) == "<r xmlns=\"urn:a\"><x/><y xmlns=\"urn:b\"><z xmlns=\"urn:a\"/></y><bare xmlns=\"\"><too/></bare></r>"
+}
+
+test "a chosen prefix is reused, and declared again when it means something else" {
+    let w = Writer.new()
+    w.start_prefixed("p", "urn:a", "r")
+    w.start("urn:a", "x")
+    w.start_prefixed("p", "urn:b", "y")
+    // `p` is hidden here, so `urn:a` needs a declaration of its own.
+    w.start("urn:a", "z")
+    w.end()
+    w.end()
+    w.end()
+    w.start_prefixed("p", "urn:a", "w")
+    w.end()
+    w.end()
+    assert written(move w)
+        == "<p:r xmlns:p=\"urn:a\"><p:x><p:y xmlns:p=\"urn:b\"><z xmlns=\"urn:a\"/></p:y></p:x><p:w/></p:r>"
+}
+
+test "a qualified attribute never leans on the default namespace" {
+    let w = Writer.new()
+    w.start("urn:a", "r")
+    w.attr("", "k", "1")?
+    w.attr("urn:a", "k", "2")?
+    w.attr("urn:a", "j", "3")?
+    w.attr(XML_NS, "lang", "ro")?
+    w.end()
+    let out = written(move w)
+    assert trace(out) == "<{urn:a}r {}k=\"1\" {urn:a}k=\"2\" {urn:a}j=\"3\" {http://www.w3.org/XML/1998/namespace}lang=\"ro\"></{urn:a}r>."
+    assert out == "<r xmlns=\"urn:a\" k=\"1\" xmlns:n1=\"urn:a\" n1:k=\"2\" n1:j=\"3\" xml:lang=\"ro\"/>"
+}
+
+test "characters xml cannot carry are refused, not dropped" {
+    for (bad, at) in [("a\u{0}", 1u64), ("\u{1f}", 0), ("ab\u{fffe}", 2), ("\u{ffff}", 0)] {
+        let w = Writer.new()
+        w.start("", "a")
+        assert (try w.text(bad)) == .Err(.Text { at })
+        assert (try w.attr("", "k", bad)) == .Err(.Text { at })
+        w.end()
+        assert written(move w) == "<a/>"
+    }
+}
+
+test "names are checked" {
+    for good in ["a", "_a-1.b", "\u{e9}t\u{e9}"] { assert is_ncname(good) }
+    for bad in ["", "1a", "-a", "a:b", "a b", "a/><b", "a k='1'", "a\u{d7}", "a>"] { assert !is_ncname(bad) }
+}
+
+test "any text comes back from an element and an attribute as it went in" {
+    verify.property(seed: 44, trials: 1000) { mut t =>
+        let want = t.utf8(24)
+        let w = Writer.new()
+        w.start("urn:a", "a")
+        let attr = try w.attr("urn:b", "k", want)
+        let text = try w.text(want)
+        w.end()
+        if attr.is_err() != text.is_err() { return false }
+        let r = Reader.of_bytes(Writer.into_bytes(move w), Limits {})
+        let .Ok(.Event { event: .Start { attrs, .. } }) = (try r.next()) else { return false }
+        // Refused only for the characters XML 1.0 leaves out.
+        if attr.is_err() {
+            for c in want.chars() {
+                let u: u32 = c
+                if (u < 0x20 && u != 9 && u != 10 && u != 13) || u == 0xFFFE || u == 0xFFFF { return true }
+            }
+            return false
+        }
+        if attrs[0].value != want { return false }
+        want == "" || (try r.next()) == .Ok(.Event(.Text(want)))
+    }
+}

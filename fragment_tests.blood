@@ -1,0 +1,99 @@
+namespace solomonar
+
+priv fn root_children(doc: str) -> Vec<Fragment> { (open_document(doc, Limits {}) ?? { assert false; return [] }).children }
+
+test "a child keeps the namespaces it was written under" {
+    let kids = root_children("<r xmlns=\"urn:d\" xmlns:p=\"urn:p\" xmlns:q='a\"&amp;b'><p:x t=\"q:T\">q:v<y/></p:x>\n<z/></r>")
+    assert kids.len() == 2
+    assert kids[0].name == Name { uri: "urn:p", local: "x" }
+    assert kids[0].xml == "<p:x xmlns:q=\"a&quot;&amp;b\" xmlns:p=\"urn:p\" xmlns=\"urn:d\" t=\"q:T\">q:v<y/></p:x>"
+    assert kids[1].xml == "<z xmlns:q=\"a&quot;&amp;b\" xmlns:p=\"urn:p\" xmlns=\"urn:d\"/>"
+    let r = kids[0].reader()
+    let _ = r.next()?
+    assert r.resolve_prefix("q") == .Some("a\"&b")
+}
+
+test "declarations the child makes or hides are not copied" {
+    let kids = root_children("<r xmlns=\"urn:d\" xmlns:p=\"urn:1\"><a xmlns=\"\" xmlns:p=\"urn:2\"/></r>")
+    assert kids[0].xml == "<a xmlns=\"\" xmlns:p=\"urn:2\"/>"
+    let inner = kids[0].open()?
+    assert inner.name == Name { uri: "", local: "a" }
+    // Undeclared in the middle: the grandchild must not get `urn:d` back.
+    let mid = root_children("<r xmlns=\"urn:d\"><m xmlns=\"\"><g/></m></r>")[0].open()?
+    assert mid.children[0] == Fragment { name: Name { uri: "", local: "g" }, xml: "<g/>" }
+}
+
+test "own text is joined, children's text is not included" {
+    let e = open_document("<a>1<b>no</b>2<!-- c --><![CDATA[3]]></a>", Limits {})?
+    assert e.text == "123" && e.children.len() == 1
+}
+
+test "a document is checked to its end before anything is returned" {
+    assert (try open_document("<a><b/></a><c/>", Limits {})) is .Err(.SecondRoot { .. })
+    assert (try open_document("<a><b/>", Limits {})) is .Err(.Truncated { .. })
+}
+
+test "copied declarations cannot multiply without bound" {
+    let doc = "<a xmlns:p=\""
+    for _ in 0..20_000 { doc.push("u") }
+    doc.push("\">")
+    for _ in 0..1_000 { doc.push("<b/>") }
+    doc.push("</a>")
+    assert (try open_document(doc, Limits {})) is .Err(.TooLarge { .. })
+}
+
+test "limits that held for the document hold for its pieces" {
+    let doc = "<a xmlns:p=\"urn:p\" xmlns:q=\"urn:q\"><b k=\"\" j=\"\"><c><d/></c></b></a>"
+    let e = open_document(doc, Limits { max_bytes: doc.len(), max_attributes: 2, max_namespaces: 2, max_depth: 4 })?
+    assert e.children[0].open()?.children[0].open()?.children[0].name.local == "d"
+}
+
+priv fn grow(mut t: std.Tape, mut doc: str, depth: u64) {
+    let name = ["a", "p:b", "q:c"][t.pick(3)]
+    doc.push("<$name")
+    if depth == 0 { doc.push(" xmlns:p=\"urn:0\" xmlns:q=\"urn:0\"") }
+    else if t.pick(3) == 0 { doc.push(["", " xmlns=\"\"", " xmlns=\"urn:1\"", " xmlns:p=\"urn:2&amp;\"", " xmlns:q='urn:3'"][t.pick(5)]) }
+    if t.bool() { doc.push(" p:k=\"p:v\r\n\"") }
+    if t.pick(4) == 0 { doc.push("/>"); return }
+    doc.push(">")
+    if depth < 4 { for _ in 0..t.pick(4) { if t.bool() { grow(mut t, mut doc, depth + 1) } else { doc.push("x\r\n&amp;") } } }
+    doc.push("</$name>")
+}
+
+test "a detached child reads exactly as it did in place" {
+    verify.property(seed: 43, trials: 1500) { mut t =>
+        let doc = ""
+        grow(mut t, mut doc, 0)
+        let .Ok(root) = (try open_document(doc, Limits {})) else { return false }
+        let joined = ""
+        for c in root.children {
+            let part = trace(c.xml)
+            if !part.ends_with(".") { return false }
+            joined.push(part[..part.len() - 1])
+        }
+        // The same events, read in place: everything at depth two and below.
+        let r = Reader.of_bytes(doc, Limits {})
+        let want = ""
+        let depth: u64 = 0
+        loop {
+            match (try r.next()) {
+                .Ok(.Event { event: .Start { name, attrs } }) => {
+                    depth += 1
+                    if depth > 1 {
+                        want.push("<{${name.uri}}${name.local}")
+                        for a in attrs { want.push(" {${a.name.uri}}${a.name.local}=\"${a.value}\"") }
+                        want.push(">")
+                    }
+                }
+                .Ok(.Event { event: .End { name } }) => {
+                    if depth > 1 { want.push("</{${name.uri}}${name.local}>") }
+                    depth -= 1
+                }
+                .Ok(.Event { event: .Text { text } }) => if depth > 1 { want.push("'$text'") }
+                .Ok(_) => break
+                .Err(_) => return false
+            }
+        }
+        joined == want
+    }
+}

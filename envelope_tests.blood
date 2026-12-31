@@ -1,0 +1,220 @@
+namespace solomonar
+
+priv const TRACE: str = "urn:example:trace"
+priv const METERS: str = "urn:example:meters"
+priv const ERRORS: str = "urn:example:errors"
+
+priv fn fixture(name: str) -> Envelope needs { std.sys.Fs } fails { std.sys.IoError, EnvelopeError } {
+    read_envelope(std.sys.Fs.read("fixtures/synthetic/$name")?)?
+}
+
+priv fn env(v: SoapVersion, inner: str) -> str { "<e:Envelope xmlns:e=\"${v.uri()}\">$inner</e:Envelope>" }
+
+priv fn body_error(v: SoapVersion, inner: str) -> EnvelopeError {
+    match (try read_envelope(env(v, inner))) {
+        .Err(e) => e.clone()
+        .Ok(_) => { assert false; .Missing { path: "" } }
+    }
+}
+
+// ---- Envelopes ----
+
+test "a 1.1 reply" {
+    provide { std.sys.SystemFs } {
+        let e = fixture("reply11.xml")?
+        assert e.version is .V11 && e.headers.is_empty()
+        let .Content { items } = e.body else { assert false; return }
+        assert items.len() == 1 && items[0].name.is_named(METERS, "GetMeterReply")
+        let reply = items[0].open()?
+        assert reply.children[0].open()?.text == "A-1 & co"
+        // `xsd` was declared on the envelope and still means the same here.
+        let r = reply.children[1].reader()
+        let _ = r.next()?
+        assert r.resolve_prefix("xsd") == .Some("http://www.w3.org/2001/XMLSchema")
+    }
+}
+
+test "a 1.2 reply with a byte order mark, CRLF and a default namespace" {
+    provide { std.sys.SystemFs } {
+        let e = fixture("reply12_bom_crlf.xml")?
+        assert e.version is .V12
+        assert e.headers.len() == 1 && e.headers[0].must_understand && e.headers[0].role == ""
+        assert e.headers[0].block.open()?.text == "7"
+        assert e.not_understood([]) == [Name { uri: TRACE, local: "Trace" }]
+        assert e.not_understood([Name { uri: TRACE, local: "Trace" }]).is_empty()
+        // The same local name elsewhere does not count as understood.
+        assert e.not_understood([Name { uri: "urn:other", local: "Trace" }]).len() == 1
+        let .Content { items } = e.body else { assert false; return }
+        assert items[0].open()?.children[0].open()?.text == "\u{21b}eav\u{103}"
+    }
+}
+
+test "an empty body is content with nothing in it" {
+    assert read_envelope(env(.V11, "<e:Body/>"))?.body == .Content([])
+    assert read_envelope(env(.V12, "<e:Header/> <e:Body> </e:Body>"))?.body == .Content([])
+}
+
+test "what is not an envelope says so" {
+    assert (try read_envelope("<html><body>502</body></html>")) == .Err(.NotAnEnvelope { root: Name { uri: "", local: "html" } })
+    assert (try read_envelope("<Envelope/>")) == .Err(.UnknownVersion { uri: "" })
+    assert (try read_envelope("<Envelope xmlns=\"http://www.w3.org/2001/12/soap-envelope\"/>")) is .Err(.UnknownVersion { .. })
+    assert (try read_envelope("<!DOCTYPE html><html>")) is .Err(.Xml { error: .Doctype { .. } })
+    assert (try read_envelope("")) == .Err(.Xml { error: .Empty })
+    assert (try read_envelope(env(.V11, "<e:Body/>"), Limits { max_bytes: 10 })) == .Err(.Xml { error: .TooLarge { max: 10 } })
+}
+
+test "envelope structure is checked" {
+    assert body_error(.V11, "") == .Missing { path: "Envelope/Body" }
+    assert body_error(.V11, "<e:Header/>") == .Missing { path: "Envelope/Body" }
+    assert body_error(.V11, "<Body/>") == .UnexpectedElement { path: "Envelope", name: Name { uri: "", local: "Body" } }
+    assert body_error(.V11, "<o:Body xmlns:o=\"${SOAP12_NS}\"/>") is .UnexpectedElement { .. }
+    assert body_error(.V11, "<e:Body/><e:Header/>") is .UnexpectedElement { .. }
+    assert body_error(.V11, "<e:Body/><e:Body/>") is .UnexpectedElement { .. }
+    assert body_error(.V11, "x<e:Body/>") == .UnexpectedText { path: "Envelope" }
+    assert body_error(.V11, "<e:Body>x</e:Body>") == .UnexpectedText { path: "Envelope/Body" }
+    assert body_error(.V11, "<e:Header>x</e:Header><e:Body/>") == .UnexpectedText { path: "Envelope/Header" }
+}
+
+test "only 1.1 allows qualified elements after the body" {
+    let extra = "<e:Body/><x:y xmlns:x=\"urn:x\"/>"
+    assert read_envelope(env(.V11, extra))?.body == .Content([])
+    assert body_error(.V12, extra) is .UnexpectedElement { .. }
+    assert body_error(.V11, "<e:Body/><y/>") is .UnexpectedElement { .. }
+}
+
+test "mustUnderstand counts when set, ours, and in the soap namespace" {
+    let next11 = "http://schemas.xmlsoap.org/soap/actor/next"
+    let role12 = "http://www.w3.org/2003/05/soap-envelope/role"
+    for (version, attrs, want) in [
+        (SoapVersion.V11, "e:mustUnderstand=\"1\"", 1u64),
+        (.V11, "e:mustUnderstand=\"true\"", 1),
+        (.V11, "e:mustUnderstand=\"0\"", 0),
+        (.V11, "", 0),
+        (.V11, "mustUnderstand=\"1\"", 0),
+        (.V11, "e:mustUnderstand=\"1\" e:actor=\"$next11\"", 1),
+        (.V11, "e:mustUnderstand=\"1\" e:actor=\"urn:other\"", 0),
+        (.V12, "e:mustUnderstand=\" true \"", 1),
+        (.V12, "e:mustUnderstand=\"false\"", 0),
+        (.V12, "e:mustUnderstand=\"1\" e:role=\"$role12/next\"", 1),
+        (.V12, "e:mustUnderstand=\"1\" e:role=\"$role12/ultimateReceiver\"", 1),
+        (.V12, "e:mustUnderstand=\"1\" e:role=\"$role12/none\"", 0),
+    ] {
+        let e = read_envelope(env(version, "<e:Header><h xmlns=\"urn:h\" $attrs/></e:Header><e:Body/>"))?
+        assert e.not_understood([]).len() == want
+    }
+    assert body_error(.V11, "<e:Header><h e:mustUnderstand=\"yes\"/></e:Header><e:Body/>")
+        == .BadMustUnderstand { header: Name { uri: "", local: "h" }, value: "yes" }
+}
+
+test "written envelopes read back, and an unused header is left out" {
+    for version in [SoapVersion.V11, .V12] {
+        let doc = write_envelope(version, { mut w =>
+            w.start(TRACE, "Trace")
+            w.must_understand(version)
+            w.text("7")?
+            w.end()
+        }, { mut w =>
+            w.start(METERS, "GetMeter")
+            w.start(METERS, "Serial")
+            w.text("<\u{21b}> & \"")?
+            w.end()
+            w.end()
+        })?
+        let e = read_envelope(doc)?
+        assert e.version == version && e.not_understood([]) == [Name { uri: TRACE, local: "Trace" }]
+        let .Content { items } = e.body else { assert false; return }
+        assert items[0].open()?.children[0].open()?.text == "<\u{21b}> & \""
+    }
+    let bare = write_envelope(.V11, { mut _ => }, { mut w => w.start(METERS, "Ping"); w.end() })
+    assert std.text.from_utf8(bare)? == "<?xml version=\"1.0\" encoding=\"utf-8\"?><soap:Envelope xmlns:soap=\"${SOAP11_NS}\"><soap:Body><Ping xmlns=\"${METERS}\"/></soap:Body></soap:Envelope>"
+}
+
+// ---- Faults ----
+
+priv fn fault_of(e: Envelope) -> Fault {
+    match e.body {
+        .Fault { fault } => fault.clone()
+        .Content { .. } => { assert false; Fault { version: .V11, code: FaultCode { text: "", name: .None }, subcodes: [], reasons: [], node: .None, role: .None, detail: .None } }
+    }
+}
+
+test "a 1.1 fault with everything in it" {
+    provide { std.sys.SystemFs } {
+        let f = fault_of(fixture("fault11_detail.xml")?)
+        assert f.code == FaultCode { text: "SOAP-ENV:Client.Validation", name: .Some(Name { uri: SOAP11_NS, local: "Client.Validation" }) }
+        assert f.kind() is .Sender
+        assert f.reasons == [FaultReason { lang: "ro", text: "Serie necunoscut\u{103}" }]
+        assert f.role == .Some("urn:example:gateway") && f.node is .None && f.subcodes.is_empty()
+        let .Some(detail) = f.detail else { assert false; return }
+        let entry = detail.open()?.children[0]
+        assert entry.name.is_named(ERRORS, "UnknownMeter")
+        let r = entry.reader()
+        let _ = r.next()?
+        assert r.resolve_prefix("e") == .Some(ERRORS)
+    }
+}
+
+test "a 1.2 fault with subcodes, languages and detail" {
+    provide { std.sys.SystemFs } {
+        let e = fixture("fault12.xml")?
+        assert e.not_understood([]).len() == 1
+        let f = fault_of(e)
+        assert f.kind() is .Sender
+        assert [c.name.clone() for c in f.subcodes]
+            == [.Some(Name { uri: ERRORS, local: "Validation" }), .Some(Name { uri: "urn:example:errors2", local: "Serial" })]
+        assert f.message() == "Unknown serial" && f.reasons[1].lang == "ro"
+        assert f.node == .Some("urn:example:node") && f.role.is_some()
+        assert f.detail is .Some(d) && d.open()?.children[0].open()?.text == "A-1"
+    }
+}
+
+test "a fault with a sloppy code still arrives" {
+    provide { std.sys.SystemFs } {
+        let f = fault_of(fixture("fault11_bare.xml")?)
+        assert f.code == FaultCode { text: "Server", name: .Some(Name { uri: "", local: "Server" }) }
+        assert f.kind() is .Other && f.message() == "" && f.detail is .None
+    }
+    for code in ["undeclared:Server", "a:b:c", "", "42"] {
+        let inner = "<e:Body><e:Fault><faultcode>$code</faultcode><faultstring>s</faultstring></e:Fault></e:Body>"
+        assert fault_of(read_envelope(env(.V11, inner))?).code == FaultCode { text: code.clone(), name: .None }
+    }
+}
+
+test "standard codes map to one set of kinds" {
+    for (code, want) in [("Client", FaultKind.Sender), ("Server.Db", .Receiver), ("VersionMismatch", .VersionMismatch),
+                         ("MustUnderstand", .MustUnderstand), ("Clients", .Other), ("Sender", .Other)] {
+        let inner = "<e:Body><e:Fault><faultcode>e:$code</faultcode><faultstring/></e:Fault></e:Body>"
+        assert fault_of(read_envelope(env(.V11, inner))?).kind() == want
+    }
+    for (code, want) in [("Sender", FaultKind.Sender), ("Receiver", .Receiver), ("DataEncodingUnknown", .DataEncodingUnknown), ("Server", .Other)] {
+        let inner = "<e:Body><e:Fault><e:Code><e:Value>e:$code</e:Value></e:Code><e:Reason><e:Text>r</e:Text></e:Reason></e:Fault></e:Body>"
+        assert fault_of(read_envelope(env(.V12, inner))?).kind() == want
+    }
+}
+
+test "absent detail and empty detail are different" {
+    let start = "<e:Body><e:Fault><faultcode>e:Server</faultcode><faultstring>s</faultstring>"
+    assert fault_of(read_envelope(env(.V11, "$start</e:Fault></e:Body>"))?).detail is .None
+    assert fault_of(read_envelope(env(.V11, "$start<detail/></e:Fault></e:Body>"))?).detail is .Some(_)
+}
+
+test "a broken fault names what is wrong with it" {
+    assert body_error(.V11, "<e:Body><e:Fault><faultstring>s</faultstring></e:Fault></e:Body>") == .Missing { path: "Envelope/Body/Fault/faultcode" }
+    // Fault parts are unqualified in 1.1; the soap namespace makes them other elements.
+    assert body_error(.V11, "<e:Body><e:Fault><e:faultcode>e:Server</e:faultcode><faultstring/></e:Fault></e:Body>") == .Missing { path: "Envelope/Body/Fault/faultcode" }
+    assert body_error(.V11, "<e:Body><e:Fault><faultcode/><faultcode/><faultstring/></e:Fault></e:Body>") is .UnexpectedElement { path: "Envelope/Body/Fault", .. }
+    assert body_error(.V11, "<e:Body><e:Fault/><x/></e:Body>") == .UnexpectedElement { path: "Envelope/Body", name: Name { uri: "", local: "x" } }
+    assert body_error(.V11, "<e:Body><x/><e:Fault/></e:Body>") == .UnexpectedElement { path: "Envelope/Body", name: Name { uri: "", local: "x" } }
+    assert body_error(.V12, "<e:Body><e:Fault><e:Code/></e:Fault></e:Body>") == .Missing { path: "Envelope/Body/Fault/Code/Value" }
+    assert body_error(.V12, "<e:Body><e:Fault><e:Code><e:Value>e:Sender</e:Value></e:Code><e:Reason/></e:Fault></e:Body>")
+        == .Missing { path: "Envelope/Body/Fault/Reason/Text" }
+    // A fault in the other version's namespace is not a fault here.
+    assert read_envelope(env(.V11, "<e:Body><Fault xmlns=\"${SOAP12_NS}\"/></e:Body>"))?.body is .Content { .. }
+}
+
+test "a chain of subcodes ends somewhere" {
+    let chain = ""
+    for _ in 0..17 { chain.push("<e:Subcode><e:Value>x</e:Value>") }
+    for _ in 0..17 { chain.push("</e:Subcode>") }
+    assert body_error(.V12, "<e:Body><e:Fault><e:Code><e:Value>e:Sender</e:Value>$chain</e:Code></e:Fault></e:Body>") is .UnexpectedElement { .. }
+}

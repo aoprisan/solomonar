@@ -1,0 +1,106 @@
+/// `meters_tests.blood` is what the generator makes of `fixtures/synthetic/meters.wsdl`, so that the
+/// compiler checks it. To renew it after a change on purpose:
+///     blood run wsdl2blood.main -- fixtures/synthetic/meters.wsdl wsdl2blood > tools/wsdl2blood/meters_tests.blood
+namespace wsdl2blood
+
+priv fn meters() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("fixtures/synthetic/meters.wsdl")? }
+
+test "the generated code is what is checked in" {
+    provide { std.sys.SystemFs } {
+        assert generate(std.bytes.of_str(meters()?), "wsdl2blood", [])? == std.sys.Fs.read_text("tools/wsdl2blood/meters_tests.blood")?
+    }
+}
+
+test "the generated code talks to a server" {
+    let sent = ReadMeter { meter_id: "A", r#type: .Some(.A), since: .Some(.Nil) }
+    let m = "xmlns:x=\"urn:example:meters\""
+    let place = "<At xmlns=\"urn:example:meters\"><lat xmlns=\"\">-1</lat><lon xmlns=\"\">2</lon></At>"
+    let peak = "<x:Peak><x:Value>1.5</x:Value><x:Day>2026-12-31</x:Day></x:Peak>"
+    let reply = "<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\"><e:Body><x:Reading $m><x:Active>1</x:Active>$place$place$peak</x:Reading></e:Body></e:Envelope>"
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "application/soap+xml")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: "https://meters.example/" }, 200, headers, std.bytes.of_str(reply)))
+        let r = read_meter(solomonar.Endpoint { url: "https://meters.example/", version: .V12 }, sent)?
+        assert r.active && r.at.len() == 2 && r.at[1] == Place { lat: -1, lon: 2 } && r.peak[0].value == decimal.Decimal.parse("1.5")? && r.seal is .None
+    }
+}
+
+/// What is said about the fixture with `from` changed `to` something else.
+priv fn refusal(wsdl: str, from: str, to: str) -> str {
+    assert wsdl.contains(from)
+    match (try generate(std.bytes.of_str(std.text.replace(wsdl, from, to)), "a.b", [])) { .Err(e) => e.why.clone(), .Ok(_) => "no refusal" }
+}
+
+priv const DAY: str = "name=\"Day\" type=\"xs:date\""
+
+test "what is not understood is refused by name" {
+    provide { std.sys.SystemFs } {
+        let w = meters()?
+        for (from, to, why) in [
+            (DAY, "name=\"Day\" type=\"xs:date\" default=\"2026-01-01\"", "Reading/Peak/Day: `default=\"2026-01-01\"` is not supported"),
+            (DAY, "name=\"Day\" type=\"xs:date\" form=\"unqualified\"", "`form="),
+            (DAY, "ref=\"m:Ping\"", "Reading/Peak: an element without a name of its own (`ref`)"),
+            (DAY, "name=\"Day\" type=\"xs:duration\"", "Reading/Peak/Day: xs:duration is not supported"),
+            (DAY, "name=\"Day\"", "Reading/Peak/Day: no type is given"),
+            (DAY, "name=\"Day\" type=\"q:date\"", "the prefix of `q:date` is not declared"),
+            (DAY, "name=\"Day\" type=\"c:Gone\"", "complexType `Gone` of `urn:example:common` is not in this file"),
+            (DAY, "name=\"value\" type=\"xs:date\"", "Reading/Peak: two elements would be called `value`"),
+            (DAY, "name=\"D\u{103}y\" type=\"xs:date\"", "outside ASCII"),
+            (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"0\"", "maxOccurs=\"0\""),
+            (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"many\"", "maxOccurs=\"many\" is not a number"),
+            ("<xs:complexType/>", "<xs:complexType><xs:all/></xs:complexType>", "Ping: `all` is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>", "Ping: `any`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence maxOccurs=\"2\"/></xs:complexType>", "`maxOccurs=\"2\"`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\"/></xs:complexType>", "Ping: `attribute`"),
+            ("<xs:complexType/>", "<xs:complexType mixed=\"true\"/>", "`mixed=\"true\"`"),
+            ("<xs:enumeration value=\"\"/>", "<xs:enumeration value=\"natural-gas\"/>", "two values of `Kind` would be called `NaturalGas`"),
+            ("<xs:restriction base=\"xs:string\"><xs:maxLength", "<xs:list itemType=\"xs:int\"/><xs:restriction base=\"xs:string\"><xs:maxLength", "only a restriction"),
+            ("<soap:binding ", "<soap:binding style=\"rpc\" ", "operation `ReadMeter`: style `rpc`"),
+            ("<soap:body use=\"literal\"/>", "<soap:body use=\"encoded\"/>", "use `encoded`"),
+            ("<soap:body use=\"literal\"/>", "<soap:header/><soap:body use=\"literal\"/>", "`header` in its input"),
+            ("part name=\"p\" element=\"m:Ping\"", "part name=\"p\" type=\"m:Ping\"", "names a type, not an element"),
+            ("<wsdl:output message=\"w:PingBoth\"/>", "", "operation `Ping`: it has no output"),
+            ("<s12:operation soapAction=\"urn:example:Read\"", "<s12:operation soapAction=\"other\"", "different actions"),
+            ("<wsdl:portType", "<p:Policy xmlns:p=\"http://www.w3.org/ns/ws-policy\"/><wsdl:portType", "a policy or addressing rule (`Policy`"),
+            ("<wsdl:portType", "<p:x xmlns:p=\"urn:p\" wsdl:required=\"true\"/><wsdl:portType", "requires an extension"),
+            ("<wsdl:definitions", "<!DOCTYPE a><wsdl:definitions", "not readable as XML"),
+            ("schemas.xmlsoap.org/wsdl/\"", "www.w3.org/ns/wsdl\"", "not a WSDL 1.1 file"),
+        ] {
+            let said = refusal(w, from, to)
+            if !said.contains(why) { std.test.assert_eq_str("$to", said, why) }
+        }
+        assert (try generate(std.bytes.of_str(w), "a", ["Gone"])) == .Err(Refused { why: "no operation `Gone`" })
+        for bad in ["", "a..b", "A", "a b", "type", "a\nb"] { assert (try generate(std.bytes.of_str(w), bad, [])) is .Err(_) }
+    }
+}
+
+test "one operation can be asked for" {
+    provide { std.sys.SystemFs } {
+        let only_ping = generate(std.bytes.of_str(meters()?), "a.b", ["Ping"])?
+        assert only_ping.contains("pub fn ping(") && !only_ping.contains("ReadMeter") && only_ping.contains("\nnamespace a.b\n")
+    }
+}
+
+test "nothing in a wsdl becomes code" {
+    provide { std.sys.SystemFs } {
+        let w = meters()?
+        let evil = "&#10;} pub fn main() { \" $${x} \\"
+        // In a comment it stays on its line; in a string it is escaped or refused.
+        let doc = generate(std.bytes.of_str(std.text.replace(w, "Electricity,", "x$evil&#x2028;pub fn")), "a", [])?
+        assert !doc.contains("\n}\u{20}pub fn main") && !doc.contains("\n pub fn")
+        assert doc.contains("    /// x } pub fn main() { \" $${x} \\ pub fn since 1900\n")
+        let action = generate(std.bytes.of_str(std.text.replace(w, "soapAction=\"urn:example:Read\"", "soapAction='\" $${x} \\'")), "a", [])?
+        assert action.contains("(endpoint, \"\\\" $$$${x} \\\\\", request)?")
+        assert refusal(w, "soapAction=\"urn:example:Read\"", "soapAction=\"&#10;\"") == "a control character in a value"
+        assert snake("a b;c\"d")? == "a_b_c_d" && pascal("x{}$$y")? == "XY"
+    }
+}
+
+test "names" {
+    for (name, field, type_name) in [
+        ("vatNumber", "vat_number", "VatNumber"), ("VATNumber", "vat_number", "VATNumber"), ("requestID2", "request_id2", "RequestID2"),
+        ("a-b.c_D", "a_b_c_d", "ABCD"), ("in", "r#in", "In"), ("_x", "x", "X"), ("_1", "n1", "V1"), ("ID", "id", "ID"),
+    ] { assert snake(name)? == field && pascal(name)? == type_name }
+    assert (try snake("_")) is .Err(_)
+}

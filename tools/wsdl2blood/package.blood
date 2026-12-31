@@ -1,0 +1,11 @@
+/// `wsdl2blood`: writes the types and calls of a WSDL for use with solomonar.
+Package {
+    name: "wsdl2blood"
+    entry: "wsdl2blood.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "solomonar", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

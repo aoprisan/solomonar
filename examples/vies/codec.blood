@@ -1,0 +1,76 @@
+/// The two operations of the EU's VAT number check, from the WSDL of its test version: SOAP 1.1,
+/// document/literal, elements qualified, and an empty SOAPAction.
+namespace vies
+
+/// Blood takes only a literal in an attribute, hence the repeats below.
+pub const NS: str = "urn:ec.europa.eu:taxud:vies:services:checkVat:types"
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:ec.europa.eu:taxud:vies:services:checkVat:types")
+pub struct CheckVat {
+    @solomonar.Xml(name: "countryCode") pub country: str
+    @solomonar.Xml(name: "vatNumber") pub number: str
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:ec.europa.eu:taxud:vies:services:checkVat:types")
+pub struct CheckVatResponse {
+    @solomonar.Xml(name: "countryCode") pub country: str
+    @solomonar.Xml(name: "vatNumber") pub number: str
+    @solomonar.Xml(name: "requestDate") pub asked_on: solomonar.Date
+    pub valid: bool
+    /// `---` when the number is not valid.
+    pub name: Option<solomonar.Nillable<str>>
+    pub address: Option<solomonar.Nillable<str>>
+}
+
+/// The same question with what the caller knows of the trader, to be compared.
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:ec.europa.eu:taxud:vies:services:checkVat:types")
+pub struct CheckVatApprox {
+    @solomonar.Xml(name: "countryCode") pub country: str
+    @solomonar.Xml(name: "vatNumber") pub number: str
+    @solomonar.Xml(name: "traderName") pub trader_name: Option<str> = .None
+    @solomonar.Xml(name: "traderCompanyType") pub trader_company_type: Option<str> = .None
+    @solomonar.Xml(name: "traderStreet") pub trader_street: Option<str> = .None
+    @solomonar.Xml(name: "traderPostcode") pub trader_postcode: Option<str> = .None
+    @solomonar.Xml(name: "traderCity") pub trader_city: Option<str> = .None
+    @solomonar.Xml(name: "requesterCountryCode") pub requester_country: Option<str> = .None
+    @solomonar.Xml(name: "requesterVatNumber") pub requester_number: Option<str> = .None
+}
+
+/// `matchCode` in the schema.
+@derive(Copy, Eq, Show, solomonar.Scalar, solomonar.Xml)
+pub enum Match {
+    @solomonar.Scalar(text: "1") Valid
+    @solomonar.Scalar(text: "2") Invalid
+    @solomonar.Scalar(text: "3") NotProcessed
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:ec.europa.eu:taxud:vies:services:checkVat:types")
+pub struct CheckVatApproxResponse {
+    @solomonar.Xml(name: "countryCode") pub country: str
+    @solomonar.Xml(name: "vatNumber") pub number: str
+    @solomonar.Xml(name: "requestDate") pub asked_on: solomonar.Date
+    pub valid: bool
+    @solomonar.Xml(name: "traderName") pub trader_name: Option<solomonar.Nillable<str>>
+    /// Plain text on purpose: the server sends `000` and `---`, which its own schema does not allow.
+    @solomonar.Xml(name: "traderCompanyType") pub trader_company_type: Option<solomonar.Nillable<str>>
+    @solomonar.Xml(name: "traderAddress") pub trader_address: Option<str>
+    @solomonar.Xml(name: "traderStreet") pub trader_street: Option<str>
+    @solomonar.Xml(name: "traderPostcode") pub trader_postcode: Option<str>
+    @solomonar.Xml(name: "traderCity") pub trader_city: Option<str>
+    @solomonar.Xml(name: "traderNameMatch") pub name_match: Option<Match>
+    @solomonar.Xml(name: "traderCompanyTypeMatch") pub company_type_match: Option<Match>
+    @solomonar.Xml(name: "traderStreetMatch") pub street_match: Option<Match>
+    @solomonar.Xml(name: "traderPostcodeMatch") pub postcode_match: Option<Match>
+    @solomonar.Xml(name: "traderCityMatch") pub city_match: Option<Match>
+    /// Proof that the question was asked.
+    @solomonar.Xml(name: "requestIdentifier") pub request_id: str
+}
+
+impl solomonar.Message for CheckVat { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "checkVat" } } }
+impl solomonar.Message for CheckVatResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "checkVatResponse" } } }
+impl solomonar.Message for CheckVatApprox { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "checkVatApprox" } } }
+impl solomonar.Message for CheckVatApproxResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "checkVatApproxResponse" } } }

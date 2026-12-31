@@ -1,0 +1,48 @@
+/// Usage: numbers URL 1.1|1.2 words|dollars NUMBER
+namespace numbers
+
+priv const USAGE: str = "usage: numbers URL 1.1|1.2 words|dollars NUMBER"
+
+/// The answer, or a message ready to print.
+priv fn run(args: [str]) -> Result<str, str> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    if args.len() != 4 { return .Err(USAGE) }
+    let version: solomonar.SoapVersion = match args[1] { "1.1" => .V11, "1.2" => .V12, _ => return .Err(USAGE) }
+    let endpoint = solomonar.Endpoint { url: args[0].clone(), version }
+    try {
+        match args[2] {
+            "words" => {
+                let .Some(number) = solomonar.Scalar.from_xsd<u64>(args[3]) else { return .Err(USAGE) }
+                .Ok(solomonar.call<NumberToWords, NumberToWordsResponse>(endpoint, "", NumberToWords { number })?.words)
+            }
+            "dollars" => {
+                let .Some(amount) = solomonar.Scalar.from_xsd<decimal.Decimal>(args[3]) else { return .Err(USAGE) }
+                .Ok(solomonar.call<NumberToDollars, NumberToDollarsResponse>(endpoint, "", NumberToDollars { amount })?.words)
+            }
+            _ => .Err(USAGE)
+        }
+    } catch {
+        solomonar.CallError.Fault { status, fault } => .Err("the service refused (HTTP $status, ${fault.kind()}): ${fault.message()}")
+        e => .Err("$e")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let args = std.os.args()
+        // A TLS proxy on this machine is the one place where plain HTTP to a private address is right.
+        let local = !args.is_empty() && args[0].starts_with("http://127.0.0.1:")
+        let config = http.ClientReactorConfig.default().with_allow_http(local).with_allow_private_ips(local)
+        // Blood's own TLS, which its authors call unaudited. Fine for a public test service, not for more.
+        let result = provide { tls.Unaudited, http.Client.Reactor(config) } { run(args) }
+        match result {
+            .Ok(text) => {
+                std.sys.Stdio.write_out("$text\n") ?? ()
+                0
+            }
+            .Err(text) => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
