@@ -100,21 +100,35 @@ priv fn created_text(t: std.time.Timestamp) -> str fails { EncodeError } {
     Scalar.to_xsd(DateTime { date: at.date, time, offset: at.offset })?
 }
 
-/// `text` with every spelling of the password that we sent, or that a page is likely to show, hidden.
-priv fn hide_secrets(auth: Auth, text: str) -> str {
-    let secrets: Vec<str> = match auth {
+/// Whether the `wsse:Security` headers of a reply hold a Timestamp and nothing else. A server that takes a
+/// UsernameToken over TLS often sends one back, marked as one that must be understood. It is not held
+/// against the clock: that would find an old reply played again, which TLS already rules out. A signature
+/// or anything else in there stays not understood.
+priv fn only_timestamps(headers: [Header]) -> bool {
+    for h in headers {
+        if !h.block.name.is_named(WSSE_NS, "Security") { continue }
+        let .Ok(e) = (try h.block.open()) else { return false }
+        if e.children.len() != 1 || !e.children[0].name.is_named(WSU_NS, "Timestamp") { return false }
+    }
+    true
+}
+
+/// What `auth` puts into a request that must not be shown.
+priv fn secrets_of(auth: Auth) -> Vec<str> {
+    match auth {
         .Anonymous => []
         .Basic { user, password } => {
             let p = password.expose()
-            [std.enc.base64_str(std.bytes.of_str("$user:$p"), .Standard), escaped(p), "$p"]
+            [std.enc.base64_str(std.bytes.of_str("$user:$p"), .Standard), "$p"]
         }
-        .UsernameToken { password, .. } => {
-            let p = password.expose()
-            [escaped(p), "$p"]
-        }
+        .UsernameToken { password, .. } => ["${password.expose()}"]
     }
+}
+
+/// `text` with every spelling of the secrets that we sent, or that a page is likely to show, hidden.
+priv fn hide_secrets(secrets: [str], text: str) -> str {
     let out = text.clone()
-    for s in secrets { if s != "" { out = std.text.replace(out, s, "<REDACTED>") } }
+    for s in secrets { for spelled in [escaped(s), s.clone()] { if spelled != "" { out = std.text.replace(out, spelled, "<REDACTED>") } } }
     out
 }
 

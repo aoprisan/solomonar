@@ -20,6 +20,8 @@ pub struct Writer {
     priv bindings: Vec<Binding>
     /// The last start tag still lacks its `>`, so attributes may follow.
     priv in_tag: bool
+    /// The `std.Redacted` texts written, so that a reply that repeats one can be shown without it.
+    priv secrets: Vec<str>
 }
 
 priv struct OpenTag {
@@ -28,7 +30,7 @@ priv struct OpenTag {
 }
 
 pub fn Writer.new() -> Writer {
-    Writer { out: std.bytes.Bytes.new(), open: [], bindings: [], in_tag: false }
+    Writer { out: std.bytes.Bytes.new(), open: [], bindings: [], in_tag: false, secrets: [] }
 }
 
 /// Opens an element. A prefix already bound to `uri` is used; otherwise `uri` becomes the default

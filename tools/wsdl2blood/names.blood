@@ -45,6 +45,14 @@ priv fn pascal(name: str) -> str fails { Refused } {
     if std.text.is_ascii_digit(out.byte(0)) { "V$out" } else { out }
 }
 
+/// Whether something of this name is not to be printed.
+priv fn is_secret(name: str) -> bool fails { Refused } {
+    let all = words(name)?
+    for w in all { if " password passwd pwd secret token ".contains(" ${std.text.ascii_lower_str(w)} ") { return true } }
+    // `PassWord`, `userpassword`
+    std.text.ascii_lower_str(std.text.join(all, "")).contains("password")
+}
+
 /// A string literal.
 priv fn quoted(text: str) -> str fails { Refused } {
     let out = "\""

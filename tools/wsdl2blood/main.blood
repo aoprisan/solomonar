@@ -4,7 +4,33 @@ namespace wsdl2blood
 priv fn run(args: [str]) -> str needs { std.sys.Fs } fails { Refused } {
     if args.len() < 2 { fail Refused { why: "usage: wsdl2blood FILE NAMESPACE [OPERATION...]" } }
     let wsdl = std.sys.Fs.read(args[0]) catch { std.sys.IoError { kind, .. } => fail Refused { why: "${args[0]}: ${kind.message()}" } }
-    generate(wsdl, args[1], args[2..])?
+    generate(wsdl, read_schemas(args[0], wsdl)?, args[1], args[2..])?
+}
+
+/// The schema files that the one at `path` imports, and those that they do, each once.
+priv fn read_schemas(path: str, xml: [u8]) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { Refused } {
+    let files: Vec<Vec<u8>> = []
+    let seen: Vec<str> = []
+    // Of files still to be read. `next` counts through it.
+    let waiting: Vec<str> = beside(path, local_imports(xml)?)
+    let next: u64 = 0
+    while next < waiting.len() {
+        let at = waiting[next].clone()
+        next += 1
+        let real = std.sys.Fs.resolve(at) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$at: ${kind.message()}" } }
+        if seen.contains(real) { continue }
+        seen.push(real)
+        let file = std.sys.Fs.read(at) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$at: ${kind.message()}" } }
+        for more in beside(at, local_imports(file)?) { waiting.push(more.clone()) }
+        files.push(file)
+    }
+    files
+}
+
+/// `names` as paths from where `path` is.
+priv fn beside(path: str, names: [str]) -> Vec<str> {
+    let folder = std.path.parent_view(path) ?? ""
+    [std.path.join(folder, n) for n in names]
 }
 
 pub fn main() -> u8 {

@@ -1,9 +1,7 @@
 # Endpoints
 
-Phase 0 is still open: no WSDL, XSD or sample message of an endpoint this library is meant for has
-arrived yet. `numbers` and `vies-test` are public test services, used by the programs in
-`examples/`. Use an alias for each
-endpoint, never its real URL.
+This repository is public, so the table holds only public test services, used by the programs in
+`examples/`. Keep the rows of your own endpoints elsewhere.
 
 | Endpoint | SOAP version | Style (doc/literal, rpc) | Auth | TLS versions | mTLS | WS-Addressing | Signed or encrypted | MTOM | XSD features used |
 |---|---|---|---|---|---|---|---|---|---|

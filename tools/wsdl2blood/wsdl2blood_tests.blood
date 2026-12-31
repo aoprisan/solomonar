@@ -1,5 +1,5 @@
 /// `meters_tests.blood` is what the generator makes of `fixtures/synthetic/meters.wsdl`, so that the
-/// compiler checks it. To renew it after a change on purpose:
+/// compiler checks it, and `valves_tests.blood` of `valves.wsdl`. To renew one after a change on purpose:
 ///     blood run wsdl2blood.main -- fixtures/synthetic/meters.wsdl wsdl2blood > tools/wsdl2blood/meters_tests.blood
 namespace wsdl2blood
 
@@ -7,7 +7,7 @@ priv fn meters() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfor
 
 test "the generated code is what is checked in" {
     provide { std.sys.SystemFs } {
-        assert generate(std.bytes.of_str(meters()?), "wsdl2blood", [])? == std.sys.Fs.read_text("tools/wsdl2blood/meters_tests.blood")?
+        assert generate(std.bytes.of_str(meters()?), [], "wsdl2blood", [])? == std.sys.Fs.read_text("tools/wsdl2blood/meters_tests.blood")?
     }
 }
 
@@ -26,10 +26,88 @@ test "the generated code talks to a server" {
     }
 }
 
+/// The code for `valves.wsdl` with `from` changed `to` something else, or why there is none.
+priv fn valves(from: str, to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "fixtures/synthetic/valves.wsdl"
+    let w = std.sys.Fs.read_text(path)?
+    assert w.contains(from)
+    let changed = std.bytes.of_str(std.text.replace(w, from, to))
+    generate(changed, read_schemas(path, changed)?, "wsdl2blood", []) catch { Refused { why } => why.clone() }
+}
+
+test "a login, a header and schemas in other files" {
+    provide { std.sys.SystemFs } {
+        let checked_in = std.sys.Fs.read_text("tools/wsdl2blood/valves_tests.blood")?
+        assert valves("a", "a")? == checked_in
+        // Reached by two paths, and in a circle.
+        assert read_schemas("fixtures/synthetic/valves.wsdl", std.sys.Fs.read("fixtures/synthetic/valves.wsdl")?)?.len() == 2
+        // Without the reference there is no policy to follow.
+        assert !valves("<wsp:PolicyReference URI=\"#Login\"/>", "")?.contains("lifetime")
+        // The name of the policy is of no interest.
+        assert valves("Login\"", "Other\"")? == checked_in
+    }
+}
+
+priv const OTHER: str = "a policy other than the one known here"
+priv const WHO: str = "<soap:header message=\"v:SetHead\" part=\"who\" use=\"literal\"/>"
+
+test "any other policy, header or import is refused by name" {
+    provide { std.sys.SystemFs } {
+        for (from, to, why) in [
+            ("RequireClientCertificate=\"false\"", "RequireClientCertificate=\"true\"", OTHER),
+            ("<sp:IncludeTimestamp/>", "", OTHER),
+            ("<sp:IncludeTimestamp/>", "<sp:IncludeTimestamp wsp:Optional=\"true\"/>", OTHER),
+            ("<sp:WssUsernameToken10/>", "<sp:WssUsernameToken10/><sp:HashPassword/>", OTHER),
+            ("</sp:SignedSupportingTokens>", "</sp:SignedSupportingTokens><sp:SignedParts><sp:Body/></sp:SignedParts>", OTHER),
+            ("<sp:Lax/>", "<sp:Lax xmlns:sp=\"urn:other\"/>", OTHER),
+            ("RequireClientCertificate=\"false\"/>", "RequireClientCertificate='false\"()'/>", OTHER),
+            ("URI=\"#Login\"", "URI=\"#Gone\"", "binding `Policed`: its policy `#Gone` is not in this file"),
+            ("<soap:operation soapAction=\"urn:example:Set\"/>", "<wsp:PolicyReference URI=\"#Login\"/>", "a policy or addressing rule (`PolicyReference`"),
+            ("<soap:binding ", "<wsp:Policy/><soap:binding ", "a policy or addressing rule (`Policy`"),
+            ("<wsdl:portType name=\"Valves\"", "<wsdl:portType name=\"Valves\" wsp:PolicyURIs=\"#Login\"", "a policy on `portType`"),
+            (WHO, "$WHO$WHO", "operation `OldSetValve`: more than one header"),
+            (WHO, "<soap:header message=\"v:SetHead\" part=\"who\" use=\"encoded\"/>", "use `encoded`"),
+            ("part=\"who\"", "part=\"nobody\"", "the part `nobody` of its header"),
+            ("part=\"who\"", "part=\"other\"", "element `Gone` of `urn:example:valves` is not in this file, nor in a local one"),
+            ("name=\"who\" element=", "name=\"who\" type=", "its header names a type"),
+            ("<wsdl:output><soap:body use=\"literal\"/>", "<wsdl:output><soap:header/><soap:body use=\"literal\"/>", "`header` in its output"),
+            ("schemaLocation=\"valves/valves.xsd\"", "", "element `SetValve` of `urn:example:valves` is not in this file, nor in a local one"),
+        ] {
+            let said = valves(from, to)?
+            if !said.contains(why) { std.test.assert_eq_str("$to", said, why) }
+        }
+        assert valves("valves/valves.xsd", "valves/gone.xsd")?.starts_with("fixtures/synthetic/valves/gone.xsd: ")
+        assert (try generate(std.sys.Fs.read("fixtures/synthetic/valves.wsdl")?, [std.sys.Fs.read("fixtures/synthetic/meters.wsdl")?], "a", [])) is .Err(e) && e.why.contains("not a schema")
+    }
+}
+
+test "only files next to the schema are read" {
+    for (path, near) in [("a.xsd", true), ("../b/a.xsd", true), ("/etc/a.xsd", false), ("file:///a.xsd", false), ("http://h/a.xsd", false), ("c:\\a.xsd", false), ("//h/a.xsd", false), ("../../passwd", false), ("valves.php?part=2", false)] {
+        let got = local_imports(std.bytes.of_str("<x:schema xmlns:x=\"$XSD\"><x:include schemaLocation=\" $path \"/><include schemaLocation=\"no.xsd\"/></x:schema>"))?
+        assert if near { got == ["$path"] } else { got.is_empty() }
+    }
+}
+
+test "the header is sent and its password is not shown" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "text/xml")?
+        let reply = "<e:Envelope xmlns:e=\"http://schemas.xmlsoap.org/soap/envelope/\"><e:Body><ValveState xmlns=\"urn:example:valves\"><opening xmlns=\"\">0.25</opening><flow xmlns=\"\">-INF</flow></ValveState></e:Body></e:Envelope>"
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: "https://valves.example/" }, 200, headers, std.bytes.of_str(reply)))
+        let caller = CallerType { user_name: "ana", pass_word: std.Redacted.new("hunter2"), pwd: .Some(.Value(std.Redacted.new("hunter3"))), reset_password: false }
+        assert "$caller".contains("ana") && !"$caller".contains("hunter")
+        let r = old_set_valve(solomonar.Endpoint { url: "https://valves.example/", version: .V11 }, caller, SetValve { opening: 0.25, speed: .Some(1.5), serial: -7, on_behalf_of: .None })?
+        assert r.opening == .Value(0.25) && r.flow == [std.f32.NEG_INFINITY]
+        let sent = http.ClientStubCtrl.requests()
+        let text = match sent[0].body { .Bytes { data } => std.text.from_utf8_lossy(data), _ => "" }
+        assert text.contains("<PassWord>hunter2</PassWord>") && text.contains("<Opening>0.25</Opening><Speed>1.5</Speed><Serial>-7</Serial>")
+    }
+}
+
 /// What is said about the fixture with `from` changed `to` something else.
 priv fn refusal(wsdl: str, from: str, to: str) -> str {
     assert wsdl.contains(from)
-    match (try generate(std.bytes.of_str(std.text.replace(wsdl, from, to)), "a.b", [])) { .Err(e) => e.why.clone(), .Ok(_) => "no refusal" }
+    match (try generate(std.bytes.of_str(std.text.replace(wsdl, from, to)), [], "a.b", [])) { .Err(e) => e.why.clone(), .Ok(_) => "no refusal" }
 }
 
 priv const DAY: str = "name=\"Day\" type=\"xs:date\""
@@ -44,7 +122,7 @@ test "what is not understood is refused by name" {
             (DAY, "name=\"Day\" type=\"xs:duration\"", "Reading/Peak/Day: xs:duration is not supported"),
             (DAY, "name=\"Day\"", "Reading/Peak/Day: no type is given"),
             (DAY, "name=\"Day\" type=\"q:date\"", "the prefix of `q:date` is not declared"),
-            (DAY, "name=\"Day\" type=\"c:Gone\"", "complexType `Gone` of `urn:example:common` is not in this file"),
+            (DAY, "name=\"Day\" type=\"c:Gone\"", "complexType `Gone` of `urn:example:common` is not in this file, nor in a local one"),
             (DAY, "name=\"value\" type=\"xs:date\"", "Reading/Peak: two elements would be called `value`"),
             (DAY, "name=\"D\u{103}y\" type=\"xs:date\"", "outside ASCII"),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"0\"", "maxOccurs=\"0\""),
@@ -58,7 +136,7 @@ test "what is not understood is refused by name" {
             ("<xs:restriction base=\"xs:string\"><xs:maxLength", "<xs:list itemType=\"xs:int\"/><xs:restriction base=\"xs:string\"><xs:maxLength", "only a restriction"),
             ("<soap:binding ", "<soap:binding style=\"rpc\" ", "operation `ReadMeter`: style `rpc`"),
             ("<soap:body use=\"literal\"/>", "<soap:body use=\"encoded\"/>", "use `encoded`"),
-            ("<soap:body use=\"literal\"/>", "<soap:header/><soap:body use=\"literal\"/>", "`header` in its input"),
+            ("<soap:body use=\"literal\"/>", "<soap:fault/><soap:body use=\"literal\"/>", "`fault` in its input"),
             ("part name=\"p\" element=\"m:Ping\"", "part name=\"p\" type=\"m:Ping\"", "names a type, not an element"),
             ("<wsdl:output message=\"w:PingBoth\"/>", "", "operation `Ping`: it has no output"),
             ("<s12:operation soapAction=\"urn:example:Read\"", "<s12:operation soapAction=\"other\"", "different actions"),
@@ -70,14 +148,14 @@ test "what is not understood is refused by name" {
             let said = refusal(w, from, to)
             if !said.contains(why) { std.test.assert_eq_str("$to", said, why) }
         }
-        assert (try generate(std.bytes.of_str(w), "a", ["Gone"])) == .Err(Refused { why: "no operation `Gone`" })
-        for bad in ["", "a..b", "A", "a b", "type", "a\nb"] { assert (try generate(std.bytes.of_str(w), bad, [])) is .Err(_) }
+        assert (try generate(std.bytes.of_str(w), [], "a", ["Gone"])) == .Err(Refused { why: "no operation `Gone`" })
+        for bad in ["", "a..b", "A", "a b", "type", "a\nb"] { assert (try generate(std.bytes.of_str(w), [], bad, [])) is .Err(_) }
     }
 }
 
 test "one operation can be asked for" {
     provide { std.sys.SystemFs } {
-        let only_ping = generate(std.bytes.of_str(meters()?), "a.b", ["Ping"])?
+        let only_ping = generate(std.bytes.of_str(meters()?), [], "a.b", ["Ping"])?
         assert only_ping.contains("pub fn ping(") && !only_ping.contains("ReadMeter") && only_ping.contains("\nnamespace a.b\n")
     }
 }
@@ -87,10 +165,10 @@ test "nothing in a wsdl becomes code" {
         let w = meters()?
         let evil = "&#10;} pub fn main() { \" $${x} \\"
         // In a comment it stays on its line; in a string it is escaped or refused.
-        let doc = generate(std.bytes.of_str(std.text.replace(w, "Electricity,", "x$evil&#x2028;pub fn")), "a", [])?
+        let doc = generate(std.bytes.of_str(std.text.replace(w, "Electricity,", "x$evil&#x2028;pub fn")), [], "a", [])?
         assert !doc.contains("\n}\u{20}pub fn main") && !doc.contains("\n pub fn")
         assert doc.contains("    /// x } pub fn main() { \" $${x} \\ pub fn since 1900\n")
-        let action = generate(std.bytes.of_str(std.text.replace(w, "soapAction=\"urn:example:Read\"", "soapAction='\" $${x} \\'")), "a", [])?
+        let action = generate(std.bytes.of_str(std.text.replace(w, "soapAction=\"urn:example:Read\"", "soapAction='\" $${x} \\'")), [], "a", [])?
         assert action.contains("(endpoint, \"\\\" $$$${x} \\\\\", request)?")
         assert refusal(w, "soapAction=\"urn:example:Read\"", "soapAction=\"&#10;\"") == "a control character in a value"
         assert snake("a b;c\"d")? == "a_b_c_d" && pascal("x{}$$y")? == "XY"
@@ -103,4 +181,7 @@ test "names" {
         ("a-b.c_D", "a_b_c_d", "ABCD"), ("in", "r#in", "In"), ("_x", "x", "X"), ("_1", "n1", "V1"), ("ID", "id", "ID"),
     ] { assert snake(name)? == field && pascal(name)? == type_name }
     assert (try snake("_")) is .Err(_)
+    for (name, secret) in [("Password", true), ("oldPassword", true), ("PassWord", true), ("userpassword", true), ("PWD", true), ("AccessToken", true), ("client_secret", true), ("Secretary", false), ("Tokens", false), ("Name", false)] {
+        assert is_secret(name)? == secret
+    }
 }
