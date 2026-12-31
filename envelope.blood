@@ -98,6 +98,10 @@ pub fn Envelope.not_understood(e: Envelope, understood: [Name]) -> Vec<Name> {
 /// Writes an envelope. `header` and `body` write the children of each; a header that writes nothing
 /// is left out.
 pub fn write_envelope(version: SoapVersion, header: (mut Writer) -> () fails E, body: (mut Writer) -> () fails E) -> Vec<u8> fails E {
+    Writer.into_bytes(open_envelope(version, header, body)?)
+}
+
+priv fn open_envelope(version: SoapVersion, header: (mut Writer) -> () fails E, body: (mut Writer) -> () fails E) -> Writer fails E {
     let ns = version.uri()
     let w = Writer.new()
     w.out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
@@ -117,7 +121,7 @@ pub fn write_envelope(version: SoapVersion, header: (mut Writer) -> () fails E, 
     body(mut w)?
     w.end()
     w.end()
-    Writer.into_bytes(move w)
+    w
 }
 
 /// Marks the header block just opened as one the receiver must understand.

@@ -147,6 +147,51 @@ impl Scalar for decimal.Decimal {
     fn to_xsd(x: decimal.Decimal) -> str fails { EncodeError } { x.to_str() }
 }
 
+// Too large a number for the type is refused, as reading it as infinity would change it silently. One too
+// near to zero becomes zero.
+impl Scalar for f64 {
+    fn xsd_name() -> str { "xs:double" }
+    fn from_xsd(text: str) -> Option<f64> {
+        let t = collapse(text)
+        match t { "INF" => return .Some(std.f64.INFINITY), "-INF" => return .Some(std.f64.NEG_INFINITY), "NaN" => return .Some(std.f64.NAN), _ => {} }
+        if !is_float(t) { return .None }
+        let v = std.num.parse_f64(t) catch { std.Malformed { .. } => return .None }
+        if v == std.f64.INFINITY || v == std.f64.NEG_INFINITY { .None } else { .Some(v) }
+    }
+    fn to_xsd(x: f64) -> str fails { EncodeError } {
+        if x == std.f64.INFINITY { return "INF" }
+        if x == std.f64.NEG_INFINITY { return "-INF" }
+        let out = ""
+        std.text.push_f64_shortest(mut out, x)
+        out
+    }
+}
+
+impl Scalar for f32 {
+    fn xsd_name() -> str { "xs:float" }
+    fn from_xsd(text: str) -> Option<f32> {
+        let t = collapse(text)
+        match t { "INF" => return .Some(std.f32.INFINITY), "-INF" => return .Some(std.f32.NEG_INFINITY), "NaN" => return .Some(std.f32.NAN), _ => {} }
+        if !is_float(t) { return .None }
+        let v = std.num.parse_f32(t) catch { std.Malformed { .. } => return .None }
+        if v == std.f32.INFINITY || v == std.f32.NEG_INFINITY { .None } else { .Some(v) }
+    }
+    fn to_xsd(x: f32) -> str fails { EncodeError } {
+        if x == std.f32.INFINITY { return "INF" }
+        if x == std.f32.NEG_INFINITY { return "-INF" }
+        let out = ""
+        std.text.push_f32_shortest(mut out, x)
+        out
+    }
+}
+
+/// A string that is not to be seen, such as a password in a message: it prints as `<REDACTED>`.
+impl Scalar for std.Redacted<str> {
+    fn xsd_name() -> str { "xs:string" }
+    fn from_xsd(text: str) -> Option<std.Redacted<str>> { .Some(std.Redacted.new(text.clone())) }
+    fn to_xsd(x: std.Redacted<str>) -> str fails { EncodeError } { x.expose().to_owned() }
+}
+
 impl Scalar for Base64 {
     fn xsd_name() -> str { "xs:base64Binary" }
     fn from_xsd(text: str) -> Option<Base64> {
@@ -225,6 +270,25 @@ priv fn collapse(text: str) -> str {
     while from < to && is_space(b[from]) { from += 1 }
     while to > from && is_space(b[to - 1]) { to -= 1 }
     text[from..to].clone()
+}
+
+/// Whether `text` is digits with at most one point, and an exponent or none.
+priv fn is_float(text: str) -> bool {
+    let b = std.bytes.of_str(text)
+    let i: u64 = if !b.is_empty() && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
+    let digits = false
+    let point = false
+    while i < b.len() && (is_digit(b[i]) || (b[i] == '.' && !point)) {
+        if b[i] == '.' { point = true } else { digits = true }
+        i += 1
+    }
+    if !digits || i == b.len() { return digits }
+    if b[i] != 'e' && b[i] != 'E' { return false }
+    i += 1
+    if i < b.len() && (b[i] == '-' || b[i] == '+') { i += 1 }
+    let from = i
+    while i < b.len() && is_digit(b[i]) { i += 1 }
+    i == b.len() && i > from
 }
 
 priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
@@ -355,6 +419,24 @@ impl Xml for u64 {
 impl Xml for decimal.Decimal {
     fn write_xml(x: decimal.Decimal, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
     fn read_xml(mut c: Cursor) -> decimal.Decimal fails { DecodeError } { c.scalar<decimal.Decimal>()? }
+}
+
+impl Xml for f64 {
+    fn write_xml(x: f64, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> f64 fails { DecodeError } { c.scalar<f64>()? }
+}
+
+impl Xml for f32 {
+    fn write_xml(x: f32, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
+    fn read_xml(mut c: Cursor) -> f32 fails { DecodeError } { c.scalar<f32>()? }
+}
+
+impl Xml for std.Redacted<str> {
+    fn write_xml(x: std.Redacted<str>, mut w: Writer) fails { EncodeError } {
+        w.secrets.push(x.expose().to_owned())
+        w.scalar(x)?
+    }
+    fn read_xml(mut c: Cursor) -> std.Redacted<str> fails { DecodeError } { c.scalar<std.Redacted<str>>()? }
 }
 
 impl Xml for Base64 {

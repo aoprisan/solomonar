@@ -104,7 +104,8 @@ No real server has confirmed these; the messages in `fixtures/synthetic/` are ha
 - Children are read in schema order (`xs:sequence`), and leftovers are errors. `Cursor.skip_rest` is
   for types open to extension. Unknown attributes are ignored, `xsi:type` among them.
 - `BadValue` carries the path and the schema type, not the text, which may be personal data.
-- Not there yet: xs:float, xs:double, xs:time, xs:duration, xs:QName, xs:hexBinary and `xs:all`. Add one
+- `f64` and `f32` refuse a number too large for them. Reading it as infinity would change it silently.
+- Not there yet: xs:time, xs:duration, xs:QName, xs:hexBinary and `xs:all`. Add one
   when an endpoint needs it.
 
 ## How scalars and codecs were checked
@@ -214,10 +215,18 @@ A separate program, so the library knows nothing of WSDL. It covers the schema f
   documentation stays on one comment line.
 - Enumeration values that are numbers become `V1`, `V2`, with the documentation as comment.
 
-**How it was checked:** the code for `fixtures/synthetic/meters.wsdl` is checked in and compiled with the
-tests. libxml2 accepted 400 messages it wrote, against that file's schema. The code made from the real WSDLs
-of `numbers` and `vies-test` got correct answers from both servers without an edit. Fifteen deliberate
-mistakes in the generator were each caught by a test.
+- One policy is known, and compared whole: a login with a timestamp, over HTTPS. Whatever differs from it
+  by one element is refused as before.
+- That policy puts a timestamp into replies too, in a `wsse:Security` header that servers mark as one to be
+  understood. `call` takes it when `auth` is a `UsernameToken` and the header holds nothing else. It does
+  not check the time. No real server has been tried.
+- `std.Redacted<str>` in a message is hidden in errors as well, wherever a server's page repeats it.
+
+**How it was checked:** the code for `fixtures/synthetic/meters.wsdl` and `valves.wsdl` is checked in and compiled with the
+tests. libxml2 accepted 400 messages it wrote for `meters.wsdl`, against that file's schema. The code made from the real WSDLs
+of `numbers` and `vies-test` got correct answers from both servers without an edit. Of 36 deliberate mistakes
+in the generator, the headers and the floating point types, the tests caught 34; the other two change
+nothing that can be seen.
 
 ## How the reader was checked
 

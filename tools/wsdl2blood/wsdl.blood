@@ -4,6 +4,13 @@ namespace wsdl2blood
 priv const WSDL: str = "http://schemas.xmlsoap.org/wsdl/"
 priv const SOAP11: str = "http://schemas.xmlsoap.org/wsdl/soap/"
 priv const SOAP12: str = "http://schemas.xmlsoap.org/wsdl/soap12/"
+priv const POLICY: str = "http://schemas.xmlsoap.org/ws/2004/09/policy"
+priv const SECURITY: str = "http://schemas.xmlsoap.org/ws/2005/07/securitypolicy"
+
+/// The one policy known here, as `shape` writes it: HTTPS without a client certificate, and inside it a
+/// UsernameToken in plain text and a Timestamp. solomonar sends all of that. `Basic256` and `Lax` are
+/// about signatures, of which TLS leaves none to make.
+priv const LOGIN: str = r#"Policy(ExactlyOne(All(sp:TransportBinding(Policy(sp:TransportToken(Policy(sp:HttpsToken RequireClientCertificate="false"()))sp:AlgorithmSuite(Policy(sp:Basic256()))sp:Layout(Policy(sp:Lax()))sp:IncludeTimestamp()))sp:SignedSupportingTokens(Policy(sp:UsernameToken IncludeToken="http://schemas.xmlsoap.org/ws/2005/07/securitypolicy/IncludeToken/AlwaysToRecipient"(Policy(sp:WssUsernameToken10()))))sp:Wss10(Policy()))))"#
 
 /// One operation as the bindings give it. `versions` is for the comment only.
 priv struct Operation {
@@ -11,22 +18,37 @@ priv struct Operation {
     priv port_type: solomonar.Name
     priv action: str
     priv versions: str
+    /// Whether the policy `LOGIN` applies.
+    priv login: bool
+    /// The message and the part of its one SOAP header.
+    priv header: Option<(solomonar.Name, str)>
 }
 
-/// The Blood source for `wsdl`, in the namespace `namespace_name`. `wanted` names the operations to write;
+/// The Blood source for `wsdl` and the schema files it needs, in the namespace `namespace_name`. `wanted` names the operations to write;
 /// none means all.
-pub fn generate(wsdl: [u8], namespace_name: str, wanted: [str]) -> str fails { Refused } {
+pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [str]) -> str fails { Refused } {
     for w in std.text.split(namespace_name, ".") {
         if w == "" || (snake(w)?) != w { fail Refused { why: "`$namespace_name` is not a namespace" } }
     }
     check_policies(wsdl)?
-    let root = read_root(wsdl)?
+    let root = open(whole(wsdl)?)?
     if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
     let target = root.attr("", "targetNamespace") ?? ""
     let g = Gen { globals: [], named: [], out: "" }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
+    for s in schemas {
+        let f = whole(s)?
+        if !f.name.is_named(XSD, "schema") { fail Refused { why: "an imported file is not a schema: it starts with `${f.name.local}`" } }
+        add_schema(mut g, f)?
+    }
+    let logins: Vec<str> = []
+    for c in root.children {
+        if !c.name.is_named(POLICY, "Policy") { continue }
+        if shape(c)? != LOGIN { fail Refused { why: "it has a policy other than the one known here, HTTPS with a user name, a password and a timestamp; a person has to read it first" } }
+        logins.push("#${open(c)?.attr(solomonar.WSU_NS, "Id") ?? ""}")
+    }
     let operations: Vec<Operation> = []
-    for b in children(root, "binding") { add_binding(mut operations, b)? }
+    for b in children(root, "binding") { add_binding(mut operations, b, logins)? }
     if operations.is_empty() { fail Refused { why: "no SOAP binding in this file" } }
     for w in wanted {
         let found = false
@@ -47,29 +69,48 @@ pub fn generate(wsdl: [u8], namespace_name: str, wanted: [str]) -> str fails { R
     "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
 }
 
-priv fn read_root(wsdl: [u8]) -> solomonar.Element fails { Refused } {
-    let text = std.text.from_utf8(wsdl.to_vec()) ?? { fail Refused { why: "the file is not UTF-8" } }
-    // The name is not used: `open` reads it from the text.
-    let whole = solomonar.Fragment { name: solomonar.Name { uri: "", local: "" }, xml: text }
-    whole.open() catch { e => fail Refused { why: "not readable as XML: $e" } }
+/// A file as one element.
+priv fn whole(file: [u8]) -> solomonar.Fragment fails { Refused } {
+    let text = std.text.from_utf8(file.to_vec()) ?? { fail Refused { why: "the file is not UTF-8" } }
+    let f = solomonar.Fragment { name: solomonar.Name { uri: "", local: "" }, xml: text }
+    f.name = (f.open() catch { e => fail Refused { why: "not readable as XML: $e" } }).name.clone()
+    f
+}
+
+/// A policy as one line, for comparing: names, attributes and children. Its own `Id` is left out.
+priv fn shape(f: solomonar.Fragment) -> str fails { Refused } {
+    let e = open(f)?
+    let out = if e.name.uri == POLICY { e.name.local.clone() } else if e.name.uri == SECURITY { "sp:${e.name.local}" } else { "{${e.name.uri}}${e.name.local}" }
+    for a in e.attrs { if !a.name.is_named(solomonar.WSU_NS, "Id") { out.push(" ${a.name.local}=${quoted(a.value)?}") } }
+    out.push("(")
+    for c in e.children { out.push(shape(c)?) }
+    "$out)"
 }
 
 /// A policy can ask for signatures, encryption or addressing. Leaving it out would give calls that look
-/// right and are refused, or worse, are not, so it takes a person to read it.
+/// right and are refused, or worse, are not, so it takes a person to read it. Passed here are only
+/// policies of the whole file and a binding's references to them, which `generate` looks at.
 priv fn check_policies(wsdl: [u8]) fails { Refused } {
     let r = solomonar.Reader.of_bytes(wsdl, solomonar.Limits { max_bytes: wsdl.len() })
+    let open_names: Vec<solomonar.Name> = []
     loop {
         match (r.next() catch { e => fail Refused { why: "not readable as XML: $e" } }) {
             .Event { event: .Start { name, attrs } } => {
+                open_names.push(name.clone())
+                let depth = open_names.len()
+                if depth >= 2 && open_names[1].is_named(POLICY, "Policy") { continue }
+                if depth == 3 && open_names[1].is_named(WSDL, "binding") && name.is_named(POLICY, "PolicyReference") { continue }
                 for part in ["/ws-policy", "/ws/2004/09/policy", "/addressing", "/ws-addressing", "ws-securitypolicy"] {
                     if name.uri.contains(part) { fail Refused { why: "it has a policy or addressing rule (`${name.local}` of `${name.uri}`), which has to be read by a person first" } }
                 }
                 for a in attrs {
+                    if a.name.local == "PolicyURIs" { fail Refused { why: "it has a policy on `${name.local}`, which has to be read by a person first" } }
                     if a.name.is_named(WSDL, "required") && a.value != "false" && a.value != "0" {
                         fail Refused { why: "it requires an extension that is not known here: `${name.local}` of `${name.uri}`" }
                     }
                 }
             }
+            .Event { event: .End { .. } } => open_names.truncate(open_names.len() - 1)
             .Event { .. } => {}
             .Eof | .NeedMore => return
         }
@@ -85,7 +126,7 @@ priv fn soap_child(e: solomonar.Element, local: str) -> Option<solomonar.Fragmen
 }
 
 /// Adds the operations of a SOAP binding, or a second version to those there already.
-priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment) fails { Refused } {
+priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment, logins: [str]) fails { Refused } {
     let e = open(f)?
     // A binding to plain HTTP GET or POST is not SOAP.
     let soap = soap_child(e, "binding") ?? { return }
@@ -93,6 +134,14 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment) fails { Refu
     let name = e.attr("", "name") ?? ""
     let port_type = resolve(f, e.attr("", "type") ?? "", "binding `$name`")?
     let style = open(soap)?.attr("", "style") ?? "document"
+    let login = false
+    for c in e.children {
+        if !c.name.is_named(POLICY, "PolicyReference") { continue }
+        let uri = open(c)?.attr("", "URI") ?? ""
+        login = false
+        for known in logins { login = login || uri == known }
+        if !login { fail Refused { why: "binding `$name`: its policy `$uri` is not in this file" } }
+    }
     for o in children(e, "operation") {
         let op = open(o)?
         let local = op.attr("", "name") ?? { fail Refused { why: "binding `$name`: an operation without a name" } }
@@ -104,14 +153,20 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment) fails { Refu
             ("", style.clone())
         }
         if own_style != "document" { fail Refused { why: "$at: style `$own_style` is not supported, only document/literal" } }
+        let header: Option<(solomonar.Name, str)> = .None
         for side in ["input", "output"] {
             for s in children(op, side) {
                 for part in open(s)?.children {
                     if part.name.uri == WSDL && part.name.local == "documentation" { continue }
-                    let ours = part.name.is_named(SOAP11, "body") || part.name.is_named(SOAP12, "body")
-                    if !ours { fail Refused { why: "$at: `${part.name.local}` in its $side is not supported" } }
-                    let encoding = open(part)?.attr("", "use") ?? "literal"
+                    let ours = part.name.uri == SOAP11 || part.name.uri == SOAP12
+                    let is_header = ours && part.name.local == "header" && side == "input"
+                    if !is_header && !(ours && part.name.local == "body") { fail Refused { why: "$at: `${part.name.local}` in its $side is not supported" } }
+                    let p = open(part)?
+                    let encoding = p.attr("", "use") ?? "literal"
                     if encoding != "literal" { fail Refused { why: "$at: use `$encoding` is not supported, only document/literal" } }
+                    if !is_header { continue }
+                    if header is .Some(_) { fail Refused { why: "$at: more than one header is not supported" } }
+                    header = .Some((resolve(part, p.attr("", "message") ?? "", at)?, p.attr("", "part") ?? ""))
                 }
             }
         }
@@ -119,10 +174,11 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment) fails { Refu
         for i in 0..all.len() {
             if all[i].name != local || all[i].port_type != port_type { continue }
             if all[i].action != action { fail Refused { why: "$at: its bindings have different actions" } }
+            if all[i].header != header || all[i].login != login { fail Refused { why: "$at: its bindings have different headers or policies" } }
             if !all[i].versions.contains(version) { all[i].versions.push(" and $version") }
             known = true
         }
-        if !known { all.push(Operation { name: local.clone(), port_type: port_type.clone(), action, versions: version.clone() }) }
+        if !known { all.push(Operation { name: local.clone(), port_type: port_type.clone(), action, versions: version.clone(), login, header }) }
     }
 }
 
@@ -135,7 +191,18 @@ priv fn write_call(mut g: Gen, root: solomonar.Element, target: str, o: Operatio
         if e.attr("", "name") != .Some(o.name.clone()) { continue }
         let request = message_type(mut g, root, target, e, "input", at)?
         let reply = message_type(mut g, root, target, e, "output", at)?
-        return "\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\npub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, request: $request) -> $reply\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.call<$request, $reply>(endpoint, ${quoted(o.action)?}, request)?\n}\n"
+        let doc = "/// `${one_line(o.name)}`, SOAP ${o.versions}.\n"
+        if o.login {
+            doc.push("/// The service asks for HTTPS and a login: set `auth` to a `.UsernameToken` with `kind: .Text` and a\n/// `lifetime`.\n")
+        }
+        let action = quoted(o.action)?
+        let (parameter, call) = if o.header is .Some((name, part)) {
+            let head = header_type(mut g, root, target, name, part, at)?
+            ("header: $head, ", "call_with_header<$head, $request, $reply>(endpoint, $action, header, request)")
+        } else {
+            ("", "call<$request, $reply>(endpoint, $action, request)")
+        }
+        return "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: $request) -> $reply\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
     }
     fail Refused { why: "$at: its port type does not have it" }
 }
@@ -155,6 +222,18 @@ priv fn message_type(mut g: Gen, root: solomonar.Element, target: str, operation
     if parts.len() != 1 { fail Refused { why: "$at: its $side has ${parts.len()} parts, not one" } }
     let element = open(parts[0])?.attr("", "element") ?? { fail Refused { why: "$at: its $side names a type, not an element, as rpc does" } }
     root_type(mut g, resolve(parts[0], element, at)?, at)?
+}
+
+/// The type of the element that a SOAP header names, by message and part.
+priv fn header_type(mut g: Gen, root: solomonar.Element, target: str, message: solomonar.Name, part: str, at: str) -> str fails { Refused } {
+    let m = open(named_child(root, target, "message", message, at)?)?
+    for p in children(m, "part") {
+        let e = open(p)?
+        if e.attr("", "name") != .Some(part.clone()) { continue }
+        let element = e.attr("", "element") ?? { fail Refused { why: "$at: its header names a type, not an element" } }
+        return root_type(mut g, resolve(p, element, at)?, at)?
+    }
+    fail Refused { why: "$at: the part `$part` of its header is not in this file" }
 }
 
 /// The struct of a global element, with its `Message`.

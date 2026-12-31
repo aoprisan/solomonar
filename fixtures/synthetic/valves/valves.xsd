@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:v="urn:example:valves" xmlns:p="urn:example:parts"
+    targetNamespace="urn:example:valves" elementFormDefault="qualified">
+  <xs:import namespace="urn:example:parts" schemaLocation="../valves/parts.xsd"/>
+  <xs:element name="Caller" type="v:Caller"/>
+  <xs:complexType name="Caller">
+    <xs:sequence>
+      <xs:element name="UserName" type="xs:string"/>
+      <xs:element name="PassWord" type="xs:string"/>
+      <xs:element name="Pwd" type="xs:string" nillable="true" minOccurs="0"/>
+      <xs:element name="ResetPassword" type="xs:boolean"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="SetValve">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="Opening" type="xs:double"/>
+        <xs:element name="Speed" type="xs:float" minOccurs="0"/>
+        <xs:element name="Serial" type="xs:integer"/>
+        <!-- What holds a password cannot be compared either. -->
+        <xs:element name="OnBehalfOf" type="v:Caller" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="ValveState" type="p:State"/>
+</xs:schema>

@@ -1,0 +1,62 @@
+/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
+namespace wsdl2blood
+
+/// `SetValve`, SOAP 1.1.
+/// The service asks for HTTPS and a login: set `auth` to a `.UsernameToken` with `kind: .Text` and a
+/// `lifetime`.
+pub fn set_valve(endpoint: solomonar.Endpoint, request: SetValve) -> ValveState
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call<SetValve, ValveState>(endpoint, "urn:example:Set", request)?
+}
+
+/// `OldSetValve`, SOAP 1.1.
+pub fn old_set_valve(endpoint: solomonar.Endpoint, header: CallerType, request: SetValve) -> ValveState
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call_with_header<CallerType, SetValve, ValveState>(endpoint, "urn:example:Set", header, request)?
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct Caller {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct SetValve {
+    @solomonar.Xml(name: "Opening") pub opening: f64
+    @solomonar.Xml(name: "Speed") pub speed: Option<f32>
+    @solomonar.Xml(name: "Serial") pub serial: i64
+    @solomonar.Xml(name: "OnBehalfOf") pub on_behalf_of: Option<Caller>
+}
+
+impl solomonar.Message for SetValve {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "SetValve" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct ValveState {
+    @solomonar.Xml(name: "opening") pub opening: solomonar.Nillable<f64>
+    @solomonar.Xml(name: "flow") pub flow: Vec<f32>
+}
+
+impl solomonar.Message for ValveState {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "ValveState" } }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct CallerType {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+impl solomonar.Message for CallerType {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "Caller" } }
+}

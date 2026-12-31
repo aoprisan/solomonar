@@ -39,6 +39,29 @@ test "a decimal that does not fit is refused, not rounded" {
     assert Scalar.to_xsd(Scalar.from_xsd<decimal.Decimal>("12.50") ?? dec("0"))? == "12.50"
 }
 
+test "floating point" {
+    assert reads<f64>([("0", 0.0), ("-1.5", -1.5), (".5", 0.5), ("5.", 5.0), ("+1E+2", 100.0), ("1e-7", 0.0000001), ("INF", std.f64.INFINITY), ("-INF", std.f64.NEG_INFINITY), ("1e-999", 0.0)],
+        ["", ".", "+", "e5", "1e", "1e+", "1e1.5", "1,5", "1.2.3", "0x10", "1_0", "inf", "+INF", "nan", "Infinity", "1e999", "-1e999", "1 2", "1f"])
+    assert reads<f32>([("0.1", 0.1), ("-INF", std.f32.NEG_INFINITY), ("3.4028235e38", 3.4028235e38)], ["1e39", "", "nan", "1.5.0"])
+    assert std.f64.is_nan(Scalar.from_xsd<f64>("NaN") ?? 0.0) && std.f32.is_nan(Scalar.from_xsd<f32>(" NaN ") ?? 0.0)
+    let values: Vec<f64> = [0.1, -2.0, 1e300, 1.5e-7, std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.NAN]
+    let texts: Vec<str> = [Scalar.to_xsd(x)? for x in values]
+    assert texts == ["0.1", "-2.0", "1e300", "1.5e-7", "INF", "-INF", "NaN"]
+    let small: f32 = 0.1
+    let far: f32 = std.f32.NEG_INFINITY
+    assert Scalar.to_xsd(small)? == "0.1" && Scalar.to_xsd(far)? == "-INF" && Scalar.to_xsd(std.f32.INFINITY)? == "INF"
+}
+
+test "every double survives" {
+    verify.property(seed: 1, trials: 2000) { mut t =>
+        let x = std.f64.from_bits(t.draw<u64>())
+        let s: f32 = std.f32.from_bits(t.draw<u32>())
+        let back = Scalar.from_xsd<f64>(Scalar.to_xsd(x) ?? "") ?? { return false }
+        let small = Scalar.from_xsd<f32>(Scalar.to_xsd(s) ?? "") ?? { return false }
+        (std.f64.is_nan(x) && std.f64.is_nan(back) || x == back) && (std.f32.is_nan(s) && std.f32.is_nan(small) || s == small)
+    }
+}
+
 test "strings keep their white space" {
     assert Scalar.from_xsd<str>(" a\n") == .Some(" a\n") && Scalar.from_xsd<str>("") == .Some("")
 }

@@ -61,20 +61,52 @@ pub fn CallError.sent(e: CallError) -> Sent {
 pub fn call<Req: Xml + Message, Res: Xml + Message>(endpoint: Endpoint, action: str, request: Req) -> Res
     needs { http.Client, std.sys.Clock, std.sys.Random }
     fails { CallError } {
-    let post = build_request(endpoint, action, request, take_stamp()?)?
-    let reply = http.Client.execute(post) catch { e => fail transport_error(e) }
-    read_reply<Res>(endpoint, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+    exchange<NoHeader, Req, Res>(endpoint, action, NoHeader {}, request)?
 }
 
-priv fn build_request<Req: Xml + Message>(endpoint: Endpoint, action: str, request: Req, stamp: Stamp) -> http.ClientRequest fails { CallError } {
+/// `call` with a header block of the service's own, such as a login it does not take from WS-Security.
+/// Make a password in it a `std.Redacted<str>`.
+pub fn call_with_header<Head: Xml + Message, Req: Xml + Message, Res: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req) -> Res
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+    fails { CallError } {
+    exchange<Head, Req, Res>(endpoint, action, header, request)?
+}
+
+/// Stands for no header: it has no name, and is not written.
+@derive(Copy)
+priv struct NoHeader {}
+
+impl Xml for NoHeader {
+    fn write_xml(_: NoHeader, mut _: Writer) fails { EncodeError } {}
+    fn read_xml(mut _: Cursor) -> NoHeader fails { DecodeError } { NoHeader {} }
+}
+
+impl Message for NoHeader { fn element() -> Name { Name { uri: "", local: "" } } }
+
+priv fn exchange<Head: Xml + Message, Req: Xml + Message, Res: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req) -> Res
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+    fails { CallError } {
+    let (post, secrets) = build_request(endpoint, action, header, request, take_stamp()?)?
+    let reply = http.Client.execute(post) catch { e => fail transport_error(e) }
+    read_reply<Res>(endpoint, secrets, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+}
+
+/// The request, and what must not be shown of a reply.
+priv fn build_request<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req, stamp: Stamp) -> (http.ClientRequest, Vec<str>) fails { CallError } {
     // It goes between quotes in a header.
     for b in std.bytes.of_str(action) { if b <= 0x20 || b >= 0x7F || b == '"' || b == '\\' { fail .BadAction } }
     let version = endpoint.version
-    let doc = try {
-        write_envelope(version, { mut w => write_security(endpoint.auth, stamp, version, mut w)? }, { mut w => encode(request, mut w)? })?
+    let written = try {
+        open_envelope(version, { mut w =>
+            write_security(endpoint.auth, stamp, version, mut w)?
+            if Message.element<Head>().local != "" { encode(header, mut w)? }
+        }, { mut w => encode(request, mut w)? })?
     } catch {
         e => fail .Encode { error: e }
     }
+    let secrets = secrets_of(endpoint.auth)
+    for s in written.secrets { secrets.push(s.clone()) }
+    let doc = Writer.into_bytes(move written)
     let credentials = basic_credentials(endpoint.auth)?
     let headers = http.ClientHeaders.new()
     try {
@@ -94,17 +126,18 @@ priv fn build_request<Req: Xml + Message>(endpoint: Endpoint, action: str, reque
         // Cannot happen: everything put in a header was checked first.
         e => fail .Transport { kind: .InvalidHeader { err: e }, sent: .No }
     }
-    http.ClientRequest {
+    let post = http.ClientRequest {
         method: .Post, url: endpoint.url.clone(), headers, body: .Bytes { data: doc },
         timeout: endpoint.timeout, max_response_bytes: endpoint.limits.max_bytes,
     }
+    (post, secrets)
 }
 
 /// Makes a value or an error of what came back. The body is read before the status is judged, because
 /// faults come with an error status.
-priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, status: u16, content_type: str, body: [u8]) -> Res fails { CallError } {
+priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, secrets: [str], status: u16, content_type: str, body: [u8]) -> Res fails { CallError } {
     if !starts_as_soap(content_type, body) {
-        fail .NotSoap { status, content_type: excerpt(endpoint.auth, content_type), excerpt: excerpt(endpoint.auth, std.text.from_utf8_lossy(body)) }
+        fail .NotSoap { status, content_type: excerpt(secrets, content_type), excerpt: excerpt(secrets, std.text.from_utf8_lossy(body)) }
     }
     check_charset(content_type, body) catch { e => fail .Malformed { status, error: e } }
     let envelope = read_envelope(body, endpoint.limits) catch {
@@ -118,6 +151,7 @@ priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, status: u16, content_
     }
     if envelope.version != endpoint.version { fail .WrongVersion { status, found: envelope.version } }
     let headers = envelope.not_understood(endpoint.understood)
+    if endpoint.auth is .UsernameToken { .. } && only_timestamps(envelope.headers) { headers = [h.clone() for h in headers if !h.is_named(WSSE_NS, "Security")] }
     if !headers.is_empty() { fail .NotUnderstood { status, headers } }
     if status < 200 || status > 299 { fail .BadStatus { status } }
     if items.is_empty() { fail .BadEnvelope { status, error: .Missing { path: "Envelope/Body/${Message.element<Res>().local}" } } }
@@ -166,11 +200,11 @@ priv fn check_charset(content_type: str, body: [u8]) fails { XmlError } {
 }
 
 /// The first 200 characters on one line, without secrets or control characters.
-priv fn excerpt(auth: Auth, text: str) -> str {
+priv fn excerpt(secrets: [str], text: str) -> str {
     let out = ""
     let count: u64 = 0
     let gap = false
-    for c in hide_secrets(auth, text).chars() {
+    for c in hide_secrets(secrets, text).chars() {
         let u: u32 = c
         if u <= 0x20 || (u >= 0x7F && u < 0xA0) {
             gap = count > 0

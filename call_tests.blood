@@ -174,6 +174,33 @@ test "secrets stay out of everything printed" {
     }
 }
 
+@derive(Show, Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Login {
+    @solomonar.Xml(name: "User") pub user: str
+    @solomonar.Xml(name: "Password") pub password: std.Redacted<str>
+}
+
+impl Message for Login { fn element() -> Name { Name { uri: "urn:example:meters", local: "Login" } } }
+
+test "a header of the service's own" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let login = Login { user: "ana", password: std.Redacted.new("$PASSWORD") }
+        let request = GetMeter { serial: "A-1", since: .None }
+        assert !"$login".contains("\u{103}ss")
+        answer(200, "text/xml", env(.V11, REPLY))
+        assert call_with_header<Login, GetMeter, GetMeterReply>(at(.V11, token(.Text, .None)), "a", login, request)?.serial == "A-1"
+        let e = read_envelope(std.bytes.of_str(sent_text(sent_request())))?
+        assert [h.block.name.local.clone() for h in e.headers] == ["Security", "Login"] && !e.headers[1].must_understand
+        let fields = e.headers[1].block.open()?.children
+        assert fields[0].open()?.text == "ana" && fields[1].open()?.text == PASSWORD
+        // A page that repeats the request, with no `Auth` that knows the password.
+        answer(500, "text/html; $PASSWORD", "<html>$PASSWORD, p&lt;&amp;&gt;\u{103}ss</html>")
+        let shown = "${try call_with_header<Login, GetMeter, GetMeterReply>(plain(.V11), "a", login, request)}"
+        assert shown.contains("NotSoap") && shown.contains("<REDACTED>, <REDACTED>") && !shown.contains("\u{103}ss")
+    }
+}
+
 // ---- What comes back ----
 
 test "a fault is a fault under any status, content type or version" {
@@ -207,9 +234,9 @@ test "an html page is not soap, whatever it calls itself" {
 test "an excerpt is short" {
     let long = ""
     for _ in 0..500 { long.push("\u{103}") }
-    let e = excerpt(.Anonymous, long)
+    let e = excerpt([], long)
     assert e.char_count() == 203 && e.ends_with("...")
-    assert excerpt(.Anonymous, "  a \r\n\t b\u{0} ") == "a b"
+    assert excerpt([], "  a \r\n\t b\u{0} ") == "a b"
 }
 
 test "broken soap is not mistaken for something else" {
@@ -245,6 +272,26 @@ test "a header that must be understood stops the call unless the endpoint lists 
         let name = Name { uri: "urn:h", local: "h" }
         assert failure(plain(.V11), 200, "text/xml", doc) is .NotUnderstood { headers, .. } && headers == [name.clone()]
         assert ask(Endpoint { understood: [name], ..plain(.V11) }).is_ok()
+    }
+}
+
+test "a timestamp in a reply is understood by who sent a username token" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let stamp = "<u:Timestamp xmlns:u=\"$WSU_NS\"><u:Created>2026-01-01T00:00:00Z</u:Created></u:Timestamp>"
+        let who = token(.Text, .Some(300))
+        for (endpoint, inside, more, fine) in [
+            (at(.V11, who), "$stamp", "", true),
+            (at(.V11, who), "$stamp<x/>", "", false),
+            (at(.V11, who), "", "", false),
+            (at(.V11, who), "<Timestamp/>", "", false),
+            (at(.V11, who), "$stamp", "<h xmlns=\"urn:h\" e:mustUnderstand=\"1\"/>", false),
+            (plain(.V11), "$stamp", "", false),
+            (at(.V11, basic("ana")), "$stamp", "", false),
+        ] {
+            answer(200, "text/xml", env(.V11, "<e:Header><Security xmlns=\"$WSSE_NS\" e:mustUnderstand=\"1\">$inside</Security>$more</e:Header>$REPLY"))
+            let got = ask(endpoint)
+            assert if fine { got.is_ok() } else { got is .Err(.NotUnderstood { headers, .. }) && headers.len() == 1 }
+        }
     }
 }
 
@@ -290,7 +337,7 @@ test "any bytes at all give an error or a value" {
                 if t.bool() { doc[i] = t.draw<u8>() } else { doc.truncate(i + 1) }
             }
             let kind = ["text/xml", "text/html", "text/xml; charset=", "\u{103};charset=x"][t.pick(4)]
-            let r = try read_reply<GetMeterReply>(plain(.V11), 200, kind, doc)
+            let r = try read_reply<GetMeterReply>(plain(.V11), [], 200, kind, doc)
             "$r" != ""
         }
     }
