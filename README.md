@@ -42,6 +42,7 @@ The caller provides `http.Client`; `examples/vies` is a small complete program.
 
 Needs Blood 0.0.28 (pinned in `workspace.blood`), Clang 16+, `openssl` for the tests, and [just](https://just.systems).
 `just ci` runs `check`, `test` and `lint`; a change is done when all three pass.
+GitHub runs the same for every pull request.
 
 - [docs/FINDINGS.md](docs/FINDINGS.md): what the toolchain really does, and how it was checked
 - [docs/ENDPOINTS.md](docs/ENDPOINTS.md): the endpoint inventory
