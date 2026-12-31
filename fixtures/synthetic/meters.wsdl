@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made up: every feature wsdl2blood reads, in the spelling of no toolkit in particular. -->
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:s12="http://schemas.xmlsoap.org/wsdl/soap12/" xmlns:http="http://schemas.xmlsoap.org/wsdl/http/"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:m="urn:example:meters" xmlns:c="urn:example:common"
+    xmlns:w="urn:example:wsdl" targetNamespace="urn:example:wsdl">
+  <wsdl:types>
+    <xs:schema targetNamespace="urn:example:meters" elementFormDefault="qualified">
+      <xs:import namespace="urn:example:common"/>
+      <xs:element name="ReadMeter">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="meterID" type="c:Serial"/>
+            <xs:element name="type" type="m:Kind" minOccurs="0"/>
+            <xs:element name="Since" type="xs:dateTime" minOccurs="0" nillable="true"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <!-- An element and a type of one name. -->
+      <xs:element name="Reading" type="m:Reading"/>
+      <xs:complexType name="Reading">
+        <xs:sequence>
+          <xs:element name="Active" type="xs:boolean"/>
+          <xs:element name="At" type="c:Place" maxOccurs="unbounded" minOccurs="0"/>
+          <xs:element name="Peak" minOccurs="1" maxOccurs="3">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Value" type="xs:decimal"/>
+                <xs:element name="Day" type="xs:date"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="Seal" type="xs:base64Binary" minOccurs="0"/>
+        </xs:sequence>
+      </xs:complexType>
+      <xs:simpleType name="Kind">
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="1"><xs:annotation><xs:documentation>Electricity,
+              since 1900</xs:documentation></xs:annotation></xs:enumeration>
+          <xs:enumeration value="natural gas"/>
+          <xs:enumeration value="a &quot;$&quot; \"/>
+          <xs:enumeration value=""/>
+        </xs:restriction>
+      </xs:simpleType>
+      <xs:element name="Ping"><xs:complexType/></xs:element>
+      <!-- Not reachable from an operation, so what it uses does not matter. -->
+      <xs:element name="Unused"><xs:complexType><xs:choice/></xs:complexType></xs:element>
+    </xs:schema>
+    <!-- Unqualified: the elements of its types are in no namespace. -->
+    <xs:schema targetNamespace="urn:example:common">
+      <xs:simpleType name="Serial"><xs:restriction base="xs:string"><xs:maxLength value="9"/><xs:pattern value="[A-Z]+"/></xs:restriction></xs:simpleType>
+      <xs:complexType name="Place"><xs:sequence><xs:element name="lat" type="xs:int"/><xs:element name="lon" type="xs:int"/></xs:sequence></xs:complexType>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="ReadIn"><wsdl:part name="p" element="m:ReadMeter"/></wsdl:message>
+  <wsdl:message name="ReadOut"><wsdl:part name="p" element="m:Reading"/></wsdl:message>
+  <wsdl:message name="PingBoth"><wsdl:part name="p" element="m:Ping"/></wsdl:message>
+  <wsdl:portType name="Meters">
+    <wsdl:operation name="ReadMeter"><wsdl:input message="w:ReadIn"/><wsdl:output message="w:ReadOut"/></wsdl:operation>
+    <wsdl:operation name="Ping"><wsdl:input message="w:PingBoth"/><wsdl:output message="w:PingBoth"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="Soap11" type="w:Meters">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="ReadMeter">
+      <soap:operation soapAction="urn:example:Read"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+    <wsdl:operation name="Ping">
+      <soap:operation soapAction=""/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="Soap12" type="w:Meters">
+    <s12:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="ReadMeter">
+      <s12:operation soapAction="urn:example:Read" style="document"/>
+      <wsdl:input><s12:body use="literal"/></wsdl:input><wsdl:output><s12:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="Get" type="w:Meters"><http:binding verb="GET"/><wsdl:operation name="Other"/></wsdl:binding>
+</wsdl:definitions>

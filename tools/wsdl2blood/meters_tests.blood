@@ -1,0 +1,72 @@
+/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
+namespace wsdl2blood
+
+/// `ReadMeter`, SOAP 1.1 and 1.2.
+pub fn read_meter(endpoint: solomonar.Endpoint, request: ReadMeter) -> Reading
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call<ReadMeter, Reading>(endpoint, "urn:example:Read", request)?
+}
+
+/// `Ping`, SOAP 1.1.
+pub fn ping(endpoint: solomonar.Endpoint, request: Ping) -> Ping
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call<Ping, Ping>(endpoint, "", request)?
+}
+
+@derive(Copy, Eq, Show, solomonar.Scalar, solomonar.Xml)
+pub enum Kind {
+    /// Electricity, since 1900
+    @solomonar.Scalar(text: "1") V1
+    @solomonar.Scalar(text: "natural gas") NaturalGas
+    @solomonar.Scalar(text: "a \"$$\" \\") A
+    @solomonar.Scalar(text: "") Empty
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct ReadMeter {
+    /// Not checked: maxLength, pattern.
+    @solomonar.Xml(name: "meterID") pub meter_id: str
+    @solomonar.Xml(name: "type") pub r#type: Option<Kind>
+    @solomonar.Xml(name: "Since") pub since: Option<solomonar.Nillable<solomonar.DateTime>>
+}
+
+impl solomonar.Message for ReadMeter {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "ReadMeter" } }
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct Place {
+    @solomonar.Xml(name: "lat") pub lat: i32
+    @solomonar.Xml(name: "lon") pub lon: i32
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct ReadingPeak {
+    @solomonar.Xml(name: "Value") pub value: decimal.Decimal
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Reading {
+    @solomonar.Xml(name: "Active") pub active: bool
+    @solomonar.Xml(name: "At") pub at: Vec<Place>
+    /// Not checked: 1 to 3 times.
+    @solomonar.Xml(name: "Peak") pub peak: Vec<ReadingPeak>
+    @solomonar.Xml(name: "Seal") pub seal: Option<solomonar.Base64>
+}
+
+impl solomonar.Message for Reading {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "Reading" } }
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Ping {}
+
+impl solomonar.Message for Ping {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "Ping" } }
+}

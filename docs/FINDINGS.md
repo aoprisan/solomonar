@@ -203,6 +203,22 @@ codecs for 1,000 random replies, and the same result or error for some 1,600 mad
 deliberate mistakes in the deriver were each caught by a test. The real service of M5 accepts the
 derived requests, by its own schema too.
 
+## Choices made for wsdl2blood
+
+A separate program, so the library knows nothing of WSDL. It covers the schema features listed in
+[ENDPOINTS.md](ENDPOINTS.md) and the scalars solomonar already had.
+
+- It refuses what it does not know, rather than leaving it out. A policy may ask for a signature, and code
+  that ignores one would look finished.
+- A WSDL is someone else's text: names are cut to ASCII letters and digits, values are escaped, and
+  documentation stays on one comment line.
+- Enumeration values that are numbers become `V1`, `V2`, with the documentation as comment.
+
+**How it was checked:** the code for `fixtures/synthetic/meters.wsdl` is checked in and compiled with the
+tests. libxml2 accepted 400 messages it wrote, against that file's schema. The code made from the real WSDLs
+of `numbers` and `vies-test` got correct answers from both servers without an edit. Fifteen deliberate
+mistakes in the generator were each caught by a test.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

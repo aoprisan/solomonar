@@ -1,0 +1,177 @@
+/// The operations of a WSDL 1.1 file as calls.
+namespace wsdl2blood
+
+priv const WSDL: str = "http://schemas.xmlsoap.org/wsdl/"
+priv const SOAP11: str = "http://schemas.xmlsoap.org/wsdl/soap/"
+priv const SOAP12: str = "http://schemas.xmlsoap.org/wsdl/soap12/"
+
+/// One operation as the bindings give it. `versions` is for the comment only.
+priv struct Operation {
+    priv name: str
+    priv port_type: solomonar.Name
+    priv action: str
+    priv versions: str
+}
+
+/// The Blood source for `wsdl`, in the namespace `namespace_name`. `wanted` names the operations to write;
+/// none means all.
+pub fn generate(wsdl: [u8], namespace_name: str, wanted: [str]) -> str fails { Refused } {
+    for w in std.text.split(namespace_name, ".") {
+        if w == "" || (snake(w)?) != w { fail Refused { why: "`$namespace_name` is not a namespace" } }
+    }
+    check_policies(wsdl)?
+    let root = read_root(wsdl)?
+    if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
+    let target = root.attr("", "targetNamespace") ?? ""
+    let g = Gen { globals: [], named: [], out: "" }
+    for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
+    let operations: Vec<Operation> = []
+    for b in children(root, "binding") { add_binding(mut operations, b)? }
+    if operations.is_empty() { fail Refused { why: "no SOAP binding in this file" } }
+    for w in wanted {
+        let found = false
+        for o in operations { found = found || o.name == w }
+        if !found { fail Refused { why: "no operation `$w`" } }
+    }
+    let calls = ""
+    let taken: Vec<str> = []
+    for o in operations {
+        let asked = wanted.is_empty()
+        for w in wanted { asked = asked || w == o.name }
+        if !asked { continue }
+        let name = snake(o.name)?
+        if taken.contains(name) { fail Refused { why: "two operations would be called `$name`" } }
+        taken.push(name)
+        calls.push(write_call(mut g, root, target, o)?)
+    }
+    "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
+}
+
+priv fn read_root(wsdl: [u8]) -> solomonar.Element fails { Refused } {
+    let text = std.text.from_utf8(wsdl.to_vec()) ?? { fail Refused { why: "the file is not UTF-8" } }
+    // The name is not used: `open` reads it from the text.
+    let whole = solomonar.Fragment { name: solomonar.Name { uri: "", local: "" }, xml: text }
+    whole.open() catch { e => fail Refused { why: "not readable as XML: $e" } }
+}
+
+/// A policy can ask for signatures, encryption or addressing. Leaving it out would give calls that look
+/// right and are refused, or worse, are not, so it takes a person to read it.
+priv fn check_policies(wsdl: [u8]) fails { Refused } {
+    let r = solomonar.Reader.of_bytes(wsdl, solomonar.Limits { max_bytes: wsdl.len() })
+    loop {
+        match (r.next() catch { e => fail Refused { why: "not readable as XML: $e" } }) {
+            .Event { event: .Start { name, attrs } } => {
+                for part in ["/ws-policy", "/ws/2004/09/policy", "/addressing", "/ws-addressing", "ws-securitypolicy"] {
+                    if name.uri.contains(part) { fail Refused { why: "it has a policy or addressing rule (`${name.local}` of `${name.uri}`), which has to be read by a person first" } }
+                }
+                for a in attrs {
+                    if a.name.is_named(WSDL, "required") && a.value != "false" && a.value != "0" {
+                        fail Refused { why: "it requires an extension that is not known here: `${name.local}` of `${name.uri}`" }
+                    }
+                }
+            }
+            .Event { .. } => {}
+            .Eof | .NeedMore => return
+        }
+    }
+}
+
+priv fn children(e: solomonar.Element, local: str) -> Vec<solomonar.Fragment> { [c.clone() for c in e.children if c.name.is_named(WSDL, local)] }
+
+/// The first child of either SOAP version's namespace.
+priv fn soap_child(e: solomonar.Element, local: str) -> Option<solomonar.Fragment> {
+    for c in e.children { if c.name.is_named(SOAP11, local) || c.name.is_named(SOAP12, local) { return .Some(c.clone()) } }
+    .None
+}
+
+/// Adds the operations of a SOAP binding, or a second version to those there already.
+priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment) fails { Refused } {
+    let e = open(f)?
+    // A binding to plain HTTP GET or POST is not SOAP.
+    let soap = soap_child(e, "binding") ?? { return }
+    let version = if soap.name.uri == SOAP11 { "1.1" } else { "1.2" }
+    let name = e.attr("", "name") ?? ""
+    let port_type = resolve(f, e.attr("", "type") ?? "", "binding `$name`")?
+    let style = open(soap)?.attr("", "style") ?? "document"
+    for o in children(e, "operation") {
+        let op = open(o)?
+        let local = op.attr("", "name") ?? { fail Refused { why: "binding `$name`: an operation without a name" } }
+        let at = "operation `$local`"
+        let (action, own_style) = if soap_child(op, "operation") is .Some(x) {
+            let a = open(x)?
+            (a.attr("", "soapAction") ?? "", a.attr("", "style") ?? style.clone())
+        } else {
+            ("", style.clone())
+        }
+        if own_style != "document" { fail Refused { why: "$at: style `$own_style` is not supported, only document/literal" } }
+        for side in ["input", "output"] {
+            for s in children(op, side) {
+                for part in open(s)?.children {
+                    if part.name.uri == WSDL && part.name.local == "documentation" { continue }
+                    let ours = part.name.is_named(SOAP11, "body") || part.name.is_named(SOAP12, "body")
+                    if !ours { fail Refused { why: "$at: `${part.name.local}` in its $side is not supported" } }
+                    let encoding = open(part)?.attr("", "use") ?? "literal"
+                    if encoding != "literal" { fail Refused { why: "$at: use `$encoding` is not supported, only document/literal" } }
+                }
+            }
+        }
+        let known = false
+        for i in 0..all.len() {
+            if all[i].name != local || all[i].port_type != port_type { continue }
+            if all[i].action != action { fail Refused { why: "$at: its bindings have different actions" } }
+            if !all[i].versions.contains(version) { all[i].versions.push(" and $version") }
+            known = true
+        }
+        if !known { all.push(Operation { name: local.clone(), port_type: port_type.clone(), action, versions: version.clone() }) }
+    }
+}
+
+/// A call, with the types it needs added to `g`.
+priv fn write_call(mut g: Gen, root: solomonar.Element, target: str, o: Operation) -> str fails { Refused } {
+    let at = "operation `${o.name}`"
+    let port_type = named_child(root, target, "portType", o.port_type, at)?
+    for f in children(open(port_type)?, "operation") {
+        let e = open(f)?
+        if e.attr("", "name") != .Some(o.name.clone()) { continue }
+        let request = message_type(mut g, root, target, e, "input", at)?
+        let reply = message_type(mut g, root, target, e, "output", at)?
+        return "\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\npub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, request: $request) -> $reply\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.call<$request, $reply>(endpoint, ${quoted(o.action)?}, request)?\n}\n"
+    }
+    fail Refused { why: "$at: its port type does not have it" }
+}
+
+priv fn named_child(root: solomonar.Element, target: str, kind: str, name: solomonar.Name, at: str) -> solomonar.Fragment fails { Refused } {
+    if name.uri == target { for c in children(root, kind) { if open(c)?.attr("", "name") == .Some(name.local.clone()) { return c.clone() } } }
+    fail Refused { why: "$at: $kind `${name.local}` is not in this file" }
+}
+
+/// The type of the one element in an operation's input or output message.
+priv fn message_type(mut g: Gen, root: solomonar.Element, target: str, operation: solomonar.Element, side: str, at: str) -> str fails { Refused } {
+    let sides = children(operation, side)
+    if sides.len() != 1 { fail Refused { why: "$at: it has no $side, and one-way calls are not supported" } }
+    let name = resolve(sides[0], open(sides[0])?.attr("", "message") ?? "", at)?
+    let message = open(named_child(root, target, "message", name, at)?)?
+    let parts = children(message, "part")
+    if parts.len() != 1 { fail Refused { why: "$at: its $side has ${parts.len()} parts, not one" } }
+    let element = open(parts[0])?.attr("", "element") ?? { fail Refused { why: "$at: its $side names a type, not an element, as rpc does" } }
+    root_type(mut g, resolve(parts[0], element, at)?, at)?
+}
+
+/// The struct of a global element, with its `Message`.
+priv fn root_type(mut g: Gen, name: solomonar.Name, at: str) -> str fails { Refused } {
+    let x = find(g, "element", name, at)?
+    let e = open(x.xml)?
+    only(e, "name type nillable", name.local)?
+    let fresh = match claim(mut g, "element ${name.uri} ${name.local}", pascal(name.local)?, at)? { .Err(done) => return done.name.clone(), .Ok(n) => n.clone() }
+    let (complex, ns) = if e.attr("", "type") is .Some(t) {
+        let named = find(g, "complexType", resolve(x.xml, t, name.local)?, name.local)?
+        (named.xml.clone(), named.inner.clone())
+    } else {
+        let inline = parts(e, name.local)?
+        if inline.len() != 1 || inline[0].name.local != "complexType" { fail Refused { why: "$at: element `${name.local}` is not a structure" } }
+        (inline[0].clone(), x.inner.clone())
+    }
+    let _ = write_struct(mut g, complex, ns, fresh, name.local)?
+    g.out.push("\nimpl solomonar.Message for $fresh {\n    fn element() -> solomonar.Name { solomonar.Name { uri: ${quoted(name.uri)?}, local: ${quoted(name.local)?} } }\n}\n")
+    fresh
+}

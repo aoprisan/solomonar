@@ -1,0 +1,78 @@
+/// Names and texts from a WSDL as Blood source. A WSDL comes from someone else, so nothing in it may
+/// end up in the generated code as anything but a name, a string or one line of comment.
+namespace wsdl2blood
+
+/// Words with a meaning in Blood 0.0.28, which `r#` turns into names.
+priv const WORDS: str = " Self String Substring _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop match move mut namespace needs priv prop provide pub quote race race_ok recur region requires return scope self service shareable simd struct test trait true try type view where while with_timeout "
+
+/// `name` cut into words of ASCII letters and digits: `requestID2_x` is `request`, `ID2`, `x`, and
+/// `VATNumber` is `VAT`, `Number`.
+priv fn words(name: str) -> Vec<str> fails { Refused } {
+    let b = std.bytes.of_str(name)
+    let out: Vec<str> = []
+    let word = ""
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 0x80 { fail Refused { why: "the name `$name` has letters outside ASCII" } }
+        if !std.text.is_ascii_alnum(c) {
+            if word != "" { out.push(std.mem.replace(mut word, "")) }
+            continue
+        }
+        let starts = std.text.is_ascii_upper(c) && i > 0
+            && (!std.text.is_ascii_upper(b[i - 1]) || (i + 1 < b.len() && std.text.is_ascii_lower(b[i + 1])))
+        if starts && word != "" { out.push(std.mem.replace(mut word, "")) }
+        word.push(name[i..i + 1])
+    }
+    if word != "" { out.push(word) }
+    if out.is_empty() { fail Refused { why: "the name `$name` has no letters" } }
+    out
+}
+
+/// A field or function name.
+priv fn snake(name: str) -> str fails { Refused } {
+    let s = std.text.ascii_lower_str(std.text.join(words(name)?, "_"))
+    if std.text.is_ascii_digit(s.byte(0)) { return "n$s" }
+    if WORDS.contains(" $s ") { "r#$s" } else { s }
+}
+
+/// A type or variant name. Capitals stay as they are: `VATNumber`.
+priv fn pascal(name: str) -> str fails { Refused } {
+    let out = ""
+    for w in words(name)? {
+        out.push(std.text.ascii_upper_str(w[..1].clone()))
+        out.push(w[1..])
+    }
+    if std.text.is_ascii_digit(out.byte(0)) { "V$out" } else { out }
+}
+
+/// A string literal.
+priv fn quoted(text: str) -> str fails { Refused } {
+    let out = "\""
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 0x20 || (u >= 0x7F && u < 0xA0) { fail Refused { why: "a control character in a value" } }
+        if c == '"' || c == '\\' { out.push("\\") }
+        if c == '$' { out.push("$$") }
+        out.push_char(c)
+    }
+    out.push("\"")
+    out
+}
+
+/// One line for a comment, or nothing.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        let u: u32 = c
+        if u <= 0x20 || (u >= 0x7F && u < 0xA0) || u == 0x2028 || u == 0x2029 {
+            gap = out != ""
+            continue
+        }
+        if gap { out.push(" ") }
+        gap = false
+        out.push_char(c)
+        if out.len() > 80 { return "$out..." }
+    }
+    out
+}

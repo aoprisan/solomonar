@@ -6,18 +6,19 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** v0.1. All planned milestones are done; the API can still change in 0.x. `call` sends a typed request
-over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed reply or an
-error that says what went wrong and whether the server may have acted. It has worked against two real
-servers, both public test services without a login, so the logins are tested against a stub only: [numbers](examples/numbers/README.md) and
-[vies](examples/vies/README.md).
+**Status:** v0.1. All planned milestones are done; the API can still change in 0.x. `call` sends a
+typed request over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed
+reply or an error that says what went wrong and whether the server may have acted. It has worked
+against two real servers, both public test services: [numbers](examples/numbers/README.md) and
+[vies](examples/vies/README.md). Neither has a login, so logins are tested against a stub only.
 
 ```blood
 let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version: .V11 }
 let reply = solomonar.call<GetMeter, GetMeterReply>(endpoint, "urn:GetMeter", request)?
 ```
 
-Most message types need only their names in XML:
+[wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL. By hand, most message
+types need only their names in XML:
 
 ```blood
 @derive(solomonar.Xml)
