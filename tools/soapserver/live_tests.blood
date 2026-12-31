@@ -1,0 +1,147 @@
+/// solomonar's client against this server, over real connections on loopback.
+namespace soapserver
+
+@derive(Copy)
+priv struct Setup { priv secure: bool = false, priv trusted: bool = true }
+
+priv layer Loop: http.HostLookup { fn resolve(_host: str) -> Vec<str> { ["127.0.0.1"] } }
+
+/// A certificate that lives for a day, from the `openssl` program: Blood cannot make one, and a key in the
+/// repository would look like a leak.
+priv fn certificate() -> Certificate needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let dir = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move dir)
+    // Without the system's settings, which would make it a certificate authority's.
+    let settings = dir.join("openssl.cnf")?
+    std.sys.Fs.write(settings, std.bytes.of_str("[req]\ndistinguished_name=none\n[none]\n"))?
+    let (cert, key) = (dir.join("cert.pem")?, dir.join("key.pem")?)
+    let args: Vec<str> = [
+        "req", "-x509", "-config", settings, "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", "$key", "-out", "$cert",
+    ]
+    let _ = std.sys.Process.run(std.sys.Command { program: "openssl", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 20_000_000_000 })?
+    Certificate { chain: std.sys.Fs.read(cert)?, key: std.sys.Fs.read(key)? }
+}
+
+/// The real host, but for the certificates trusted and the look-up of `localhost`.
+priv layer Real = {
+    std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live,
+    std.sys.Random.Live, std.sys.TlsRoots.Test, std.tasks.PoolTasks, tls.Unaudited, Loop,
+}
+
+priv const CLIENT: http.ClientReactorConfig = http.ClientReactorConfig { allow_private_ips: true, allow_http: true }
+
+/// Runs `ask` with the address of a server that stops afterwards.
+@inline
+priv fn with_server(setup: Setup, ask: str -> ())
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots.TestControl, std.tasks.Tasks, tls.Tls }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let own: Option<Certificate> = if setup.secure { .Some(certificate()?) } else { .None }
+    if setup.trusted && own is .Some(c) { std.sys.TlsRoots.Test.set_pem(c.chain) }
+    let (listener, port) = listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    let stop = std.sync.Atomic.new(false)
+    let ended = scope {
+        let server = fork { (try serve(listener, own, stop)).is_ok() }
+        ask("${if setup.secure { "https" } else { "http" }}://localhost:$port")
+        stop.store(true, .Release)
+        std.tasks.Task.join(move server)
+    }
+    assert ended is .Ok(true)
+}
+
+priv fn secret(text: str) -> std.Redacted<str> { std.Redacted.new(text.clone()) }
+
+priv fn at(base: str, path: str, auth: solomonar.Auth = .Anonymous, version: solomonar.SoapVersion = .V11) -> solomonar.Endpoint {
+    solomonar.Endpoint { url: "$base$path", version, auth: auth.clone(), timeout: http.ClientTimeout { total_ms: 10_000 } }
+}
+
+priv fn a_token(kind: solomonar.PasswordKind, password: str = PASSWORD, lifetime: Option<u32> = .Some(300)) -> solomonar.Auth {
+    .UsernameToken { user: USER, password: secret(password), kind, lifetime }
+}
+
+priv fn ask(e: solomonar.Endpoint) -> Result<Reading, solomonar.CallError> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    try read_meter(e, ReadMeter { serial: "A&1", since: .None })
+}
+
+/// The fault's code and text, or something else that is not the one expected.
+priv fn refusal(e: solomonar.Endpoint) -> str needs { http.Client, std.sys.Clock, std.sys.Random } {
+    match ask(e) {
+        .Err(.Fault { status, fault }) => "$status ${described(fault)}"
+        .Err(other) => "$other"
+        .Ok(r) => "$r"
+    }
+}
+
+test "every login, in both versions, over TLS" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server(Setup { secure: true }) { base =>
+            for v in [solomonar.SoapVersion.V11, .V12] {
+                assert ask(at(base, "/open/ok", .Anonymous, v)) is .Ok(r) && r.serial == "A&1" && r.flow == 0.25
+                assert ask(at(base, "/basic/ok", .Basic { user: USER, password: secret(PASSWORD) }, v)) is .Ok(_)
+                assert ask(at(base, "/token/ok", a_token(.Text), v)) is .Ok(_)
+                assert ask(at(base, "/token/ok", a_token(.Digest), v)) is .Ok(_)
+                assert (try read_meter_as(at(base, "/header/ok", .Anonymous, v), Login { user: USER, password: secret(PASSWORD) }, ReadMeter { serial: "B", since: .None })) is .Ok(_)
+            }
+        }?
+    }
+}
+
+test "logins refused" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server(Setup {}) { base =>
+            assert ask(at(base, "/basic/ok", .Basic { user: USER, password: secret("x") })) is .Err(.NotSoap { status: 401, .. })
+            let wrong = "500 FailedAuthentication: wrong user name or password"
+            for kind in [solomonar.PasswordKind.Text, .Digest] { assert refusal(at(base, "/token/ok", a_token(kind, "x"))) == wrong }
+            assert refusal(at(base, "/token/ok", a_token(.Digest, "x"), .V12)) == "400 Sender/FailedAuthentication: wrong user name or password"
+            assert refusal(at(base, "/token/ok", a_token(.Digest, PASSWORD, .None))) == "500 InvalidSecurity: no Timestamp"
+            assert (try read_meter_as(at(base, "/header/ok"), Login { user: USER, password: secret("x") }, ReadMeter { serial: "B", since: .None })) is .Err(.Fault { .. })
+            // A client whose random numbers repeat sends the same nonce twice.
+            provide { std.sys.Random.Fixed } { assert ask(at(base, "/token/ok", a_token(.Digest))) is .Ok(_) }
+            provide { std.sys.Random.Fixed } { assert refusal(at(base, "/token/ok", a_token(.Digest))) == "500 FailedAuthentication: the Nonce was used before" }
+            // And one whose clock is wrong.
+            provide { std.sys.Clock.Fixed } { assert refusal(at(base, "/token/ok", a_token(.Digest))) == "500 MessageExpired: the Timestamp is not of now" }
+        }?
+    }
+}
+
+test "replies that are not what they should be" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server(Setup {}) { base =>
+            for v in [solomonar.SoapVersion.V11, .V12] {
+                assert ask(at(base, "/open/fault", .Anonymous, v)) is .Err(.Fault { status: 500, fault }) && fault.kind() is .Receiver
+                assert ask(at(base, "/open/html", .Anonymous, v)) is .Err(.NotSoap { status: 503, .. })
+                assert ask(at(base, "/open/error-status", .Anonymous, v)) is .Err(.BadStatus { status: 500 })
+                assert ask(at(base, "/open/other-version", .Anonymous, v)) is .Err(.WrongVersion { status: 200, found }) && found != v
+                assert ask(at(base, "/open/unknown-header", .Anonymous, v)) is .Err(.NotUnderstood { headers, .. }) && headers[0].local == "Seal"
+                // The client knows a Timestamp, but does not pass over a signature.
+                assert ask(at(base, "/token/signed", a_token(.Text), v)) is .Err(.NotUnderstood { headers, .. }) && headers[0].local == "Security"
+                assert ask(at(base, "/open/malformed", .Anonymous, v)) is .Err(.Malformed { .. })
+                assert ask(at(base, "/open/latin1", .Anonymous, v)) is .Err(.Malformed { error: .UnsupportedEncoding { .. }, .. })
+            }
+        }?
+    }
+}
+
+test "connections that go wrong" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server(Setup {}) { base =>
+            assert ask(at(base, "/open/slow")) is .Ok(_)
+            let hasty = solomonar.Endpoint { timeout: http.ClientTimeout { total_ms: 300 }, ..at(base, "/open/slow") }
+            assert ask(hasty) is .Err(e) && e is .Transport { kind: .Timeout { .. }, .. } && e.sent() is .Maybe
+            assert ask(at(base, "/open/cut")) is .Err(e) && e is .BadReply { .. } && e.sent() is .Yes
+            assert ask(at(base, "/open/hang-up")) is .Err(e) && e is .Transport { .. } && e.sent() is .Maybe
+            assert ask(at(base, "/open/big")) is .Ok(r) && r.serial.len() == 3_000_000
+            let small = solomonar.Endpoint { limits: solomonar.Limits { max_bytes: 100_000 }, ..at(base, "/open/big") }
+            assert ask(small) is .Err(.TooLarge { max: 100_000, .. })
+        }?
+    }
+}
+
+test "a certificate that is not trusted" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server(Setup { secure: true, trusted: false }) { base =>
+            assert ask(at(base, "/open/ok")) is .Err(e) && e is .Transport { kind: .Tls { .. }, .. }
+        }?
+    }
+}

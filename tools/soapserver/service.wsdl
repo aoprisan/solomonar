@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made up. `codec_tests.blood` is written from it by wsdl2blood; other clients read it too. -->
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:soap12="http://schemas.xmlsoap.org/wsdl/soap12/" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:m="urn:example:meters" targetNamespace="urn:example:meters">
+  <wsdl:types>
+    <xs:schema targetNamespace="urn:example:meters" elementFormDefault="qualified">
+      <xs:element name="ReadMeter">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Serial" type="xs:string"/>
+            <xs:element name="Since" type="xs:dateTime" minOccurs="0"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Reading">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Serial" type="xs:string"/>
+            <xs:element name="Since" type="xs:dateTime" minOccurs="0"/>
+            <xs:element name="Value" type="xs:decimal"/>
+            <xs:element name="Flow" type="xs:double"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Login">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="User" type="xs:string"/>
+            <xs:element name="Password" type="xs:string"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="Ask"><wsdl:part name="body" element="m:ReadMeter"/></wsdl:message>
+  <wsdl:message name="Answer"><wsdl:part name="body" element="m:Reading"/></wsdl:message>
+  <wsdl:message name="Who"><wsdl:part name="login" element="m:Login"/></wsdl:message>
+  <wsdl:portType name="Meters">
+    <wsdl:operation name="ReadMeter"><wsdl:input message="m:Ask"/><wsdl:output message="m:Answer"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:portType name="MetersWithLogin">
+    <wsdl:operation name="ReadMeterAs"><wsdl:input message="m:Ask"/><wsdl:output message="m:Answer"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="Soap11" type="m:Meters">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="ReadMeter">
+      <soap:operation soapAction="urn:example:Read"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="Soap12" type="m:Meters">
+    <soap12:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="ReadMeter">
+      <soap12:operation soapAction="urn:example:Read"/>
+      <wsdl:input><soap12:body use="literal"/></wsdl:input><wsdl:output><soap12:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:binding name="Header" type="m:MetersWithLogin">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="ReadMeterAs">
+      <soap:operation soapAction="urn:example:Read"/>
+      <wsdl:input><soap:body use="literal"/><soap:header message="m:Who" part="login" use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="Service">
+    <wsdl:port name="Soap11" binding="m:Soap11"><soap:address location="http://localhost/open/ok"/></wsdl:port>
+    <wsdl:port name="Soap12" binding="m:Soap12"><soap12:address location="http://localhost/open/ok"/></wsdl:port>
+    <wsdl:port name="Header" binding="m:Header"><soap:address location="http://localhost/header/ok"/></wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

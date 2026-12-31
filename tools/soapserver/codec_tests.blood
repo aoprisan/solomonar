@@ -1,0 +1,49 @@
+/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
+namespace soapserver
+
+/// `ReadMeter`, SOAP 1.1 and 1.2.
+pub fn read_meter(endpoint: solomonar.Endpoint, request: ReadMeter) -> Reading
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call<ReadMeter, Reading>(endpoint, "urn:example:Read", request)?
+}
+
+/// `ReadMeterAs`, SOAP 1.1.
+pub fn read_meter_as(endpoint: solomonar.Endpoint, header: Login, request: ReadMeter) -> Reading
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call_with_header<Login, ReadMeter, Reading>(endpoint, "urn:example:Read", header, request)?
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct ReadMeter {
+    @solomonar.Xml(name: "Serial") pub serial: str
+    @solomonar.Xml(name: "Since") pub since: Option<solomonar.DateTime>
+}
+
+impl solomonar.Message for ReadMeter {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "ReadMeter" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Reading {
+    @solomonar.Xml(name: "Serial") pub serial: str
+    @solomonar.Xml(name: "Since") pub since: Option<solomonar.DateTime>
+    @solomonar.Xml(name: "Value") pub value: decimal.Decimal
+    @solomonar.Xml(name: "Flow") pub flow: f64
+}
+
+impl solomonar.Message for Reading {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "Reading" } }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Login {
+    @solomonar.Xml(name: "User") pub user: str
+    @solomonar.Xml(name: "Password") pub password: std.Redacted<str>
+}
+
+impl solomonar.Message for Login {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "Login" } }
+}

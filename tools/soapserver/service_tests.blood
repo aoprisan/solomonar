@@ -1,0 +1,152 @@
+/// The checks alone, against messages written by hand.
+namespace soapserver
+
+/// 2009-02-13T23:31:30Z
+priv const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_234_567_890_000_000_000 }
+priv const ASK: str = "<ReadMeter xmlns=\"urn:example:meters\"><Serial>A&amp;1</Serial></ReadMeter>"
+priv const LOGIN: str = "<Login xmlns=\"urn:example:meters\"><User>ana</User><Password>r&amp;d &lt;\u{219}i&gt;</Password></Login>"
+priv const STAMP: str = "<u:Timestamp><u:Created>2009-02-13T23:31:30Z</u:Created><u:Expires>2009-02-13T23:36:30Z</u:Expires></u:Timestamp>"
+priv const TEXT: str = "<UsernameToken><Username>ana</Username><Password>r&amp;d &lt;\u{219}i&gt;</Password></UsernameToken>"
+/// From Python: b64encode(sha1(b"0123456789abcdef" + b"2009-02-13T23:31:30Z" + "r&d <și>".encode()).digest())
+priv const DIGEST: str = "IkSf/7aOgO+PLyg7h60IdY7bGow="
+
+priv fn token(inner: str) -> str { "<Security xmlns=\"${solomonar.WSSE_NS}\" xmlns:u=\"${solomonar.WSU_NS}\" s:mustUnderstand=\"1\">$inner</Security>" }
+
+priv fn digest(password: str, nonce: str = "MDEyMzQ1Njc4OWFiY2RlZg==", created: str = "2009-02-13T23:31:30Z") -> str {
+    "<UsernameToken><Username>ana</Username><Password Type=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">$password</Password><Nonce>$nonce</Nonce><u:Created>$created</u:Created></UsernameToken>"
+}
+
+priv fn request(path: str, header: str, v: solomonar.SoapVersion = .V11) -> Request {
+    let body = std.bytes.of_str("<s:Envelope xmlns:s=\"${v.uri()}\"><s:Header>$header</s:Header><s:Body>$ASK</s:Body></s:Envelope>")
+    let headers: Vec<(str, str)> = match v {
+        .V11 => [("content-type", "text/xml; charset=utf-8"), ("soapaction", "\"$ACTION\"")]
+        .V12 => [("content-type", "application/soap+xml; charset=utf-8; action=\"$ACTION\"")]
+    }
+    Request { path: path.clone(), headers, body }
+}
+
+priv fn after(s: i64) -> std.time.Timestamp { std.time.Timestamp { ns: NOW.ns + s * 1_000_000_000 } }
+
+/// The codes and the text.
+priv fn described(f: solomonar.Fault) -> str {
+    let out = if f.code.name is .Some(n) { n.local.clone() } else { f.code.text.clone() }
+    for c in f.subcodes { out.push("/${if c.name is .Some(n) { n.local.clone() } else { c.text.clone() }}") }
+    "$out: ${f.message()}"
+}
+
+/// The status, and the fault code and text if there is one.
+priv fn told(r: Request, mut memory: Memory, now: std.time.Timestamp = NOW) -> str {
+    let reply = answer(r, now, mut memory)
+    let text = std.text.from_utf8_lossy(reply.body)
+    let e = (try solomonar.read_envelope(reply.body)).ok() ?? { return "${reply.status} ${std.text.trim(text)}" }
+    match e.body {
+        .Content { .. } => "${reply.status} ok"
+        .Fault { fault } => "${reply.status} ${described(fault)}"
+    }
+}
+
+priv fn send(mut memory: Memory, inner: str) -> str { told(request("/token/ok", token(inner)), mut memory) }
+
+priv fn send_stamped(mut memory: Memory, inner: str) -> str { send(mut memory, "$STAMP$inner") }
+
+test "an answer, and the header that the policy wants in it" {
+    let memory = Memory.new()
+    let reply = answer(request("/token/ok", token("$STAMP$TEXT")), NOW, mut memory)
+    let e = solomonar.read_envelope(reply.body)?
+    assert reply.status == 200 && reply.trouble is .None
+    let items = match e.body { .Content { items } => items.clone(), .Fault { .. } => [] }
+    let got = solomonar.decode<Reading>(items[0])?
+    assert got.serial == "A&1" && got.flow == 0.25 && "${got.value}" == "1234.50"
+    assert e.headers.len() == 1 && e.headers[0].must_understand && std.text.from_utf8_lossy(reply.body).contains("<u:Expires>2009-02-13T23:36:30Z<")
+    assert told(request("/open/ok", ""), mut memory) == "200 ok" && told(request("/open/ok", "", .V12), mut memory) == "200 ok"
+}
+
+test "what HTTP says has to agree with the envelope" {
+    let memory = Memory.new()
+    for p in ["/open", "/open/ok/x", "x/open/ok", "/nobody/ok", "/open/nothing"] { assert told(request(p, ""), mut memory).starts_with("404 ") }
+    assert told(Request { headers: [("content-type", "text/plain"), ("soapaction", "\"$ACTION\"")], ..request("/open/ok", "") }, mut memory).starts_with("415 ")
+    assert told(Request { headers: [("content-type", "text/xml"), ("soapaction", ACTION)], ..request("/open/ok", "") }, mut memory) == "500 Client: unknown action"
+    assert told(Request { headers: [("content-type", "application/soap+xml")], ..request("/open/ok", "", .V12) }, mut memory) == "400 Sender: unknown action"
+    assert told(Request { body: std.bytes.of_str("<a/>"), ..request("/open/ok", "") }, mut memory).starts_with("400 not a SOAP message")
+    assert told(request("/open/ok", token("$STAMP$TEXT")), mut memory) == "500 MustUnderstand: a header is not understood"
+}
+
+/// A request with more in it.
+priv fn asked(more: str) -> Request {
+    let plain = request("/open/ok", "")
+    Request { body: std.bytes.of_str(std.text.replace(std.text.from_utf8_lossy(plain.body), "</Serial>", "</Serial>$more")), ..plain }
+}
+
+test "a time in the request comes back" {
+    let memory = Memory.new()
+    let reply = answer(asked("<Since>2026-12-31T10:00:00+02:00</Since>"), NOW, mut memory)
+    assert std.text.from_utf8_lossy(reply.body).contains("<Since>2026-12-31T10:00:00+02:00</Since>")
+    for wrong in ["<Since>today</Since>", "<Until/>", "<Since>2026-12-31T10:00:00Z</Since><Until/>"] { assert told(asked(wrong), mut memory) == "500 Client: not a ReadMeter" }
+}
+
+test "Basic" {
+    let memory = Memory.new()
+    // From Python: b64encode("ana:r&d <și>".encode())
+    let ok = "Basic YW5hOnImZCA8yJlpPg=="
+    for (value, want) in [(ok, "200 ok"), ("", "401 wrong user name or password"), ("Basic YW5hOng=", "401 wrong user name or password")] {
+        let r = request("/basic/ok", "")
+        r.headers.push(("authorization", value.clone()))
+        assert told(r, mut memory) == want
+    }
+}
+
+test "the service's own header" {
+    let memory = Memory.new()
+    assert told(request("/header/ok", LOGIN), mut memory) == "200 ok"
+    assert told(request("/header/ok", ""), mut memory) == "500 Client: no Login header"
+    assert told(request("/header/ok", std.text.replace(LOGIN, "ana", "eva")), mut memory) == "500 Client: wrong user name or password"
+    assert told(request("/header/ok", std.text.replace(LOGIN, "r&amp;d", "r")), mut memory) == "500 Client: wrong user name or password"
+}
+
+test "a password as text" {
+    let memory = Memory.new()
+    assert send(mut memory, "$STAMP$TEXT") == "200 ok" && send(mut memory, "$STAMP$TEXT") == "200 ok"
+    let wrong = "500 FailedAuthentication: wrong user name or password"
+    assert send(mut memory, "$STAMP${std.text.replace(TEXT, "ana", "eva")}") == wrong
+    assert send(mut memory, "$STAMP${std.text.replace(TEXT, "r&amp;d", "r")}") == wrong
+    assert send(mut memory, TEXT) == "500 InvalidSecurity: no Timestamp"
+    assert send(mut memory, STAMP) == "500 InvalidSecurity: no UsernameToken"
+    assert send(mut memory, "$STAMP$TEXT$TEXT") == "500 InvalidSecurity: `UsernameToken` in the Security header"
+    assert send(mut memory, "$STAMP$STAMP$TEXT") == "500 InvalidSecurity: `Timestamp` in the Security header"
+    let twice = std.text.replace(TEXT, "<Username>", "<Username>ana</Username><Username>")
+    assert send(mut memory, "$STAMP$twice") == "500 InvalidSecurity: one Username is needed in UsernameToken, not 2"
+    assert told(request("/token/ok", ""), mut memory) == "500 InvalidSecurity: one Security header is needed, not 0"
+    assert told(request("/token/ok", token("$STAMP$TEXT"), .V12), mut memory) == "200 ok"
+    assert told(request("/token/ok", token(TEXT), .V12), mut memory) == "400 Sender/InvalidSecurity: no Timestamp"
+}
+
+test "a password as a digest" {
+    let memory = Memory.new()
+    let wrong = "500 FailedAuthentication: wrong user name or password"
+    // A refused request does not use up its nonce.
+    assert send_stamped(mut memory, std.text.replace(digest(DIGEST), "ana", "eva")) == wrong
+    assert send_stamped(mut memory, digest(DIGEST, "MDEyMzQ1Njc4OWFiY2RlZw==")) == wrong
+    assert send_stamped(mut memory, digest(DIGEST, "MDEyMzQ1Njc4OWFiY2RlZg==", "2009-02-13T23:31:31Z")) == wrong
+    assert send_stamped(mut memory, digest("r&amp;d &lt;\u{219}i&gt;")) == wrong
+    assert send_stamped(mut memory, digest(DIGEST, "?")) == "500 InvalidSecurity: the Nonce is not base64"
+    assert send_stamped(mut memory, digest(DIGEST)) == "200 ok"
+    assert send_stamped(mut memory, digest(DIGEST)) == "500 FailedAuthentication: the Nonce was used before"
+}
+
+test "times" {
+    let r = request("/token/ok", token("$STAMP$TEXT"))
+    let old = "500 MessageExpired: the Timestamp is not of now"
+    for (s, want) in [(-300i64, "200 ok"), (-301i64, "$old"), (299i64, "200 ok"), (300i64, old)] {
+        let memory = Memory.new()
+        assert told(r, mut memory, after(s)) == want
+    }
+    let swapped = std.text.replace(std.text.replace(std.text.replace(STAMP, "31:30", "@"), "36:30", "31:30"), "@", "36:30")
+    let memory = Memory.new()
+    assert told(request("/token/ok", token("$swapped$TEXT")), mut memory) == "500 InvalidSecurity: the Timestamp expires before it was made"
+    assert told(request("/token/ok", token("${std.text.replace(STAMP, "30Z", "30")}$TEXT")), mut memory) == "500 InvalidSecurity: Created names no time zone"
+    // A Timestamp of now does not make an old digest good.
+    let late = std.text.replace(STAMP, "23:3", "23:4")
+    assert told(request("/token/ok", token("$late${digest(DIGEST)}")), mut memory, after(600)) == "500 MessageExpired: the UsernameToken is not of now"
+    let early = std.text.replace(STAMP, "23:3", "23:2")
+    assert told(request("/token/ok", token("$early${digest(DIGEST)}")), mut memory, after(-600)) == "500 MessageExpired: the UsernameToken is not of now"
+}

@@ -228,6 +228,31 @@ of `numbers` and `vies-test` got correct answers from both servers without an ed
 in the generator, the headers and the floating point types, the tests caught 34; the other two change
 nothing that can be seen.
 
+## Our own server for tests
+
+[soapserver](../tools/soapserver/README.md) checks logins and misbehaves on request. It was out of scope in the
+plan, and is a program for tests: the library has nothing of it.
+
+- **It closes the gap between the stub and a real service.** The tests go through sockets, `http.Client.Reactor`
+  and TLS 1.3, so `call` over Blood's own TLS is now tested on every run.
+- Its login checks are written from the WS-Security texts, not taken from the client. That alone would not
+  show a text misread twice, hence the two outside checks below.
+- A connection that ends inside the body is `BadReply`, and `sent()` says `Yes`; one that ends before the
+  reply is `Transport`, and says `Maybe`. A certificate that is not trusted is `Transport` with `Tls`.
+- Blood's TLS server refuses a certificate authority's certificate as its own, which is what `openssl req -x509`
+  makes by default. The client then only sees a connection that does not open.
+- `tls.Server` cannot be lent to another task, so `serve` opens it from the certificate itself.
+
+**How it was checked:**
+
+- **zeep 5.0.1**, a Python client: 68 calls over HTTP and TLS, in both SOAP versions. Good logins of every kind were
+  accepted; wrong passwords, a Timestamp too old, too new or missing, and a repeated nonce were refused.
+- **WSS4J 4.0.3**, with its Basic Security Profile rules on, read what solomonar sends: text and digest, in
+  both versions. It accepted all four, refused them for another password, and saw the repeated nonce.
+- The tests caught 26 of the first 28 deliberate mistakes in the server. With tests added for what was missing,
+  they catch all 29 tried.
+- Neither is in the repository. Not checked: any real service with a login.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one
