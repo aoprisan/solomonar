@@ -1,0 +1,63 @@
+/// Usage: meters PORT [CERTIFICATE KEY]
+///
+/// Reads and writes its XML by hand: the code that wsdl2blood makes from `service.wsdl` is the other side of
+/// the tests. A path is `/LOGIN/BEHAVIOUR`.
+namespace meters
+
+/// Made up, with characters that need escaping in XML and more than one byte in UTF-8.
+pub const USER: str = "ana"
+pub const PASSWORD: str = "r&d <\u{219}i>"
+pub const ACTION: str = "urn:example:Read"
+
+priv const NS: str = "urn:example:meters"
+
+@derive(Copy)
+pub struct Meters {}
+
+impl soapserver.Service for Meters {
+    fn operations(_: Meters, path: str) -> Vec<soapserver.Operation> {
+        let steps = std.text.split(path, "/")
+        if steps.len() != 3 || steps[0] != "" || !soapserver.BEHAVIOURS[..].any({ b => b == steps[2] }) { return [] }
+        let open = soapserver.Operation { name: "ReadMeter", action: ACTION, versions: [.V11, .V12], request: solomonar.Name { uri: NS, local: "ReadMeter" } }
+        match steps[1] {
+            "open" => [open]
+            "basic" => [soapserver.Operation { login: .Basic { user: USER, password: PASSWORD }, ..open }]
+            "token" => [soapserver.Operation { login: .Token { user: USER, password: PASSWORD }, ..open }]
+            "header" => [soapserver.Operation { header: .Some(solomonar.Name { uri: NS, local: "Login" }), ..open }]
+            _ => []
+        }
+    }
+
+    fn reply(_: Meters, _: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        if header is .Some(h) {
+            if texts(h) != .Some([("User", USER), ("Password", PASSWORD)]) { fail .Sender { why: "wrong user name or password" } }
+        }
+        let asked = texts(body) ?? { fail .Sender { why: "not a ReadMeter" } }
+        if asked.is_empty() || asked.len() > 2 || asked[0].0 != "Serial" { fail .Sender { why: "not a ReadMeter" } }
+        let since = ""
+        if asked.len() == 2 {
+            if asked[1].0 != "Since" || solomonar.Scalar.from_xsd<solomonar.DateTime>(asked[1].1) is .None { fail .Sender { why: "not a ReadMeter" } }
+            since = "<Since>${asked[1].1}</Since>"
+        }
+        "<Reading xmlns=\"$NS\"><Serial>${soapserver.escaped(asked[0].1)}</Serial>$since<Value>1234.50</Value><Flow>0.25</Flow></Reading>"
+    }
+}
+
+/// The children of an element, all in the service's namespace, by name and text.
+priv fn texts(f: solomonar.Fragment) -> Option<Vec<(str, str)>> {
+    let e = (try f.open()).ok() ?? { return .None }
+    let out: Vec<(str, str)> = []
+    for c in e.children {
+        if c.name.uri != NS { return .None }
+        let inside = (try c.open()).ok() ?? { return .None }
+        out.push((c.name.local.clone(), inside.text))
+    }
+    .Some(out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
+        std.sys.Stdio.eprintln(soapserver.run(Meters {}, std.os.args()))
+        1
+    }
+}

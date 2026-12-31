@@ -8,7 +8,58 @@ priv fn meters() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfor
 test "the generated code is what is checked in" {
     provide { std.sys.SystemFs } {
         assert generate(std.bytes.of_str(meters()?), [], "wsdl2blood", [])? == std.sys.Fs.read_text("tools/wsdl2blood/meters_tests.blood")?
-        assert generate(std.sys.Fs.read("tools/soapserver/service.wsdl")?, [], "soapserver", [])? == std.sys.Fs.read_text("tools/soapserver/codec_tests.blood")?
+        assert generate(std.sys.Fs.read("tools/meters/service.wsdl")?, [], "meters", [])? == std.sys.Fs.read_text("tools/meters/codec_tests.blood")?
+    }
+}
+
+test "the server's code is what is checked in" {
+    provide { std.sys.SystemFs } {
+        let both = generate(std.bytes.of_str(meters()?), [], "a", ["ReadMeter"], .Server)?
+        assert both.contains("versions: [.V11, .V12]") && !both.contains("fn login()")
+        let newer = std.text.replace(meters()?, "<soap:binding transport", "<http:binding transport")
+        assert generate(std.bytes.of_str(newer), [], "a", ["ReadMeter"], .Server)?.contains("versions: [.V12]")
+        let path = "fixtures/synthetic/valves.wsdl"
+        let w = std.sys.Fs.read(path)?
+        assert generate(w, read_schemas(path, w)?, "valves", [], .Server)? == std.sys.Fs.read_text("tools/valves/main.blood")?
+        assert generate(w, read_schemas(path, w)?, "valves.client", [])? == std.sys.Fs.read_text("tools/valves/client_tests.blood")?
+    }
+}
+
+/// The sample of the reply `Ping` when its type has `inside` in it, with these other types in the schema.
+priv fn sample(inside: str, others: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Refused } {
+    let w = std.text.replace(meters()?, "<xs:element name=\"Ping\"><xs:complexType/></xs:element>", "$others<xs:element name=\"Ping\"><xs:complexType><xs:sequence>$inside</xs:sequence></xs:complexType></xs:element>")
+    generate(std.bytes.of_str(w), [], "a", ["Ping"], .Server)?
+}
+
+test "samples keep to the schema" {
+    provide { std.sys.SystemFs } {
+        for (ty, facets, want) in [
+            ("xs:string", "<xs:maxLength value=\"2\"/>", "\"Ab\""), ("xs:string", "<xs:minLength value=\"6\"/>", "\"Abcdxx\""), ("xs:string", "<xs:length value=\"5\"/>", "\"Abcdx\""),
+            ("xs:string", "<xs:enumeration value=\"z\"/><xs:enumeration value=\"a\"/>", ".Z"),
+            ("xs:int", "<xs:minInclusive value=\"40\"/>", "soapserver.value(\"40\")?"), ("xs:int", "<xs:maxInclusive value=\"40\"/>", "1"),
+            ("xs:string", "<xs:pattern value=\"${GUID}\"/>", "\"00000000-0000-0000-0000-000000000001\",\n"),
+            ("xs:string", "<xs:pattern value=\"[0-9]+\"/>", "\"Abcd\", // Has to fit a pattern of the schema."),
+        ] {
+            let got = sample("<xs:element name=\"Abcd\" type=\"m:T\"/><xs:element name=\"again\" type=\"m:T\" minOccurs=\"0\"/>", "<xs:simpleType name=\"T\"><xs:restriction base=\"$ty\">$facets</xs:restriction></xs:simpleType>")?
+            if !got.contains("        abcd: $want") { std.test.assert_eq_str(got, want, "") }
+        }
+        // Types inside themselves, at once and by way of another, end where they may.
+        let node = "<xs:complexType name=\"Node\"><xs:sequence><xs:element name=\"next\" type=\"m:Node\" minOccurs=\"0\"/><xs:element name=\"rest\" type=\"m:List\" minOccurs=\"0\"/></xs:sequence></xs:complexType>"
+        let list = "<xs:complexType name=\"List\"><xs:sequence><xs:element name=\"node\" type=\"m:Node\" minOccurs=\"0\" maxOccurs=\"unbounded\"/><xs:element name=\"back\" type=\"m:Node\" nillable=\"true\" minOccurs=\"0\"/></xs:sequence></xs:complexType>"
+        let got = sample("<xs:element name=\"top\" type=\"m:Node\"/><xs:element name=\"key\" type=\"xs:string\" nillable=\"true\"/>", "$node$list")?
+        assert got.contains("        top: Node.sample(),\n        key: .Value(\"key\"),\n") && got.contains("        next: .None,\n        rest: .Some(List.sample()),\n")
+        assert got.contains("        node: [],\n        back: .None,\n") && got.contains("priv fn List.sample()") && !got.contains("ReadMeter")
+        assert std.text.split(got, "fn Node.sample()").len() == 2 && std.text.split(got, "fn List.sample()").len() == 2
+        assert sample("<xs:element name=\"top\" type=\"m:N\"/>", "<xs:complexType name=\"N\"><xs:sequence><xs:element name=\"n\" type=\"m:N\" nillable=\"true\"/></xs:sequence></xs:complexType>")?.contains("        n: .Nil,\n")
+        // Going around by way of something nillable is no reason to leave out what is on the way.
+        let around = "<xs:complexType name=\"A\"><xs:sequence><xs:element name=\"b\" type=\"m:B\" minOccurs=\"0\"/></xs:sequence></xs:complexType><xs:complexType name=\"B\"><xs:sequence><xs:element name=\"a\" type=\"m:A\" nillable=\"true\"/></xs:sequence></xs:complexType>"
+        assert sample("<xs:element name=\"top\" type=\"m:A\"/>", around)?.contains("        b: .Some(B.sample()),\n")
+        // `Pair` needs a `Node`, so the `Node` has to do without one. That `Node` can fail shows only later.
+        let node = "<xs:complexType name=\"Node\"><xs:sequence><xs:element name=\"pairs\" type=\"m:Pair\" minOccurs=\"0\" maxOccurs=\"unbounded\"/><xs:element name=\"on\" type=\"xs:date\"/></xs:sequence></xs:complexType>"
+        let pair = "<xs:complexType name=\"Pair\"><xs:sequence><xs:element name=\"node\" type=\"m:Node\"/></xs:sequence></xs:complexType>"
+        let got = sample("<xs:element name=\"top\" type=\"m:Node\"/><xs:element name=\"pair\" type=\"m:Pair\"/>", "$node$pair")?
+        assert got.contains("        pairs: [],\n") && got.contains("        node: Node.sample()?,\n") && got.contains("        pair: Pair.sample()?,\n") && got.contains("{ try Ping.sample() }")
+        assert std.text.split(got, "fn Node.sample()").len() == 2
     }
 }
 

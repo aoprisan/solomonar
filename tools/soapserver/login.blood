@@ -2,10 +2,6 @@
 /// that a mistake there is not repeated here.
 namespace soapserver
 
-/// Made up, with characters that need escaping in XML and more than one byte in UTF-8.
-pub const USER: str = "ana"
-pub const PASSWORD: str = "r&d <\u{219}i>"
-
 /// How far a clock may be off, and how old a digest may be.
 priv const LEEWAY: i64 = 300
 
@@ -21,27 +17,13 @@ pub struct Denied { pub code: str, pub why: str }
 priv fn denied(why: str) -> Denied { Denied { code: "FailedAuthentication", why: why.clone() } }
 
 /// Checks the value of an `Authorization` header.
-pub fn check_basic(value: str) fails { Denied } {
-    if value != "Basic ${std.enc.base64_str(std.bytes.of_str("$USER:$PASSWORD"), .Standard)}" { fail denied("wrong user name or password") }
-}
-
-pub const METERS_NS: str = "urn:example:meters"
-
-/// Checks the service's own `Login` header.
-pub fn check_header(e: solomonar.Envelope) fails { Denied } {
-    for h in e.headers {
-        if !h.block.name.is_named(METERS_NS, "Login") { continue }
-        let login = open(h.block)?
-        let (user, password) = (child(login, METERS_NS, "User")?.text, child(login, METERS_NS, "Password")?.text)
-        if user != USER || password != PASSWORD { fail denied("wrong user name or password") }
-        return
-    }
-    fail denied("no Login header")
+pub fn check_basic(value: str, user: str, password: str) fails { Denied } {
+    if value != "Basic ${std.enc.base64_str(std.bytes.of_str("$user:$password"), .Standard)}" { fail denied("wrong user name or password") }
 }
 
 /// Checks a `wsse:Security` header the way the policy known to wsdl2blood wants it: a Timestamp that has
 /// not run out, and a UsernameToken with its password as text or as a digest.
-pub fn check_token(e: solomonar.Envelope, now: std.time.Timestamp, mut memory: Memory) fails { Denied } {
+pub fn check_token(e: solomonar.Envelope, user: str, password: str, now: std.time.Timestamp, mut memory: Memory) fails { Denied } {
     let blocks = [h.block.clone() for h in e.headers if h.block.name.is_named(solomonar.WSSE_NS, "Security")]
     if blocks.len() != 1 { fail bad("one Security header is needed, not ${blocks.len()}") }
     let stamp: Option<solomonar.Element> = .None
@@ -56,7 +38,7 @@ pub fn check_token(e: solomonar.Envelope, now: std.time.Timestamp, mut memory: M
         }
     }
     check_stamp(stamp ?? { fail bad("no Timestamp") }, now)?
-    check_password(token ?? { fail bad("no UsernameToken") }, now, mut memory)?
+    check_password(token ?? { fail bad("no UsernameToken") }, user, password, now, mut memory)?
 }
 
 priv fn bad(why: str) -> Denied { Denied { code: "InvalidSecurity", why: why.clone() } }
@@ -68,13 +50,13 @@ priv fn check_stamp(stamp: solomonar.Element, now: std.time.Timestamp) fails { D
     if created > seconds(now) + LEEWAY || expires <= seconds(now) { fail Denied { code: "MessageExpired", why: "the Timestamp is not of now" } }
 }
 
-priv fn check_password(token: solomonar.Element, now: std.time.Timestamp, mut memory: Memory) fails { Denied } {
-    let user = child(token, solomonar.WSSE_NS, "Username")?.text
-    let password = child(token, solomonar.WSSE_NS, "Password")?
+priv fn check_password(token: solomonar.Element, user: str, password: str, now: std.time.Timestamp, mut memory: Memory) fails { Denied } {
+    let name = child(token, solomonar.WSSE_NS, "Username")?.text
+    let given = child(token, solomonar.WSSE_NS, "Password")?
     let profile = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#"
-    let kind = password.attr("", "Type") ?? "${profile}PasswordText"
+    let kind = given.attr("", "Type") ?? "${profile}PasswordText"
     if kind == "${profile}PasswordText" {
-        if user != USER || password.text != PASSWORD { fail denied("wrong user name or password") }
+        if name != user || given.text != password { fail denied("wrong user name or password") }
         return
     }
     if kind != "${profile}PasswordDigest" { fail bad("a password of the type `$kind`") }
@@ -84,10 +66,10 @@ priv fn check_password(token: solomonar.Element, now: std.time.Timestamp, mut me
     let nonce = sent.text
     let created = child(token, solomonar.WSU_NS, "Created")?
     let raw = std.enc.base64_decode_vec(std.bytes.of_str(nonce), .Standard) catch { std.Malformed { .. } => fail bad("the Nonce is not base64") }
-    raw.append_move(std.bytes.of_str("${created.text}$PASSWORD"))
+    raw.append_move(std.bytes.of_str("${created.text}$password"))
     let h = std.crypto.Sha1.new()
     h.update(raw)
-    if user != USER || password.text != std.enc.base64_str(h.finish(), .Standard) { fail denied("wrong user name or password") }
+    if name != user || given.text != std.enc.base64_str(h.finish(), .Standard) { fail denied("wrong user name or password") }
     let age = seconds(now) - moment(created)?
     if age > LEEWAY || age < -LEEWAY { fail Denied { code: "MessageExpired", why: "the UsernameToken is not of now" } }
     if memory.nonces.contains(nonce) { fail denied("the Nonce was used before") }

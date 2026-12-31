@@ -253,6 +253,29 @@ plan, and is a program for tests: the library has nothing of it.
   they catch all 29 tried.
 - Neither is in the repository. Not checked: any real service with a login.
 
+## Choices made for the written servers
+
+`wsdl2blood --server` writes a program that stands in for a service. [soapserver](../tools/soapserver/README.md)
+became a library for it, and the made-up service moved to `tools/meters`.
+
+- **Samples are made from the schema, optional parts included.** A type inside itself ends where it may be missing.
+- **A stand-in of a private service gets a workspace of its own**, so that none of it is committed here by
+  accident. Blood wants members to be real folders inside the workspace, so links and
+  paths that lead out of it do not work, and a clone of this repository goes inside.
+- A package with a `main` that provides the host cannot be a dependency, hence library and programs.
+- A caller in a SOAP version that an operation does not have gets `VersionMismatch` in the version it does.
+
+**How it was checked:** besides the tests, servers were written for real WSDL files, which are not in the
+repository, and called by a Python client that knows nothing of solomonar, with messages made from the schemas.
+libxml2 checked each reply against the schema of its file.
+- 332 operations of 16 files, each with all optional parts and with none: 674 calls, 674 valid replies. The other
+  67 operations are ones that `wsdl2blood` refuses, for a client too.
+- At first 10 replies were wrong, all with a GUID that was none. .NET's pattern for these is known now.
+- Written servers for made-up types inside themselves went round for ever where a part needs the whole that it is in.
+  The whole is now made without the part.
+- Of 28 deliberate mistakes in the new code the tests missed 7. Tests were added, and catch them all.
+- Not checked: how a real service differs from its WSDL.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

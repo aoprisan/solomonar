@@ -1,5 +1,5 @@
 /// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
-namespace soapserver
+namespace meters
 
 /// `ReadMeter`, SOAP 1.1 and 1.2.
 pub fn read_meter(endpoint: solomonar.Endpoint, request: ReadMeter) -> Reading

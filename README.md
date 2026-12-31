@@ -19,7 +19,8 @@ let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version:
 let reply = solomonar.call<GetMeter, GetMeterReply>(endpoint, "urn:GetMeter", request)?
 ```
 
-[wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL. By hand, most message
+[wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL, or a server to
+try them against. By hand, most message
 types need only their names in XML:
 
 ```blood
