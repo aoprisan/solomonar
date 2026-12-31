@@ -158,11 +158,28 @@ Run on 2026-12-31 with `examples/numbers`, Caddy 2.11.9 as the TLS proxy, and a 
   puts "number too large" in an ordinary reply. Typed requests rule out the first, not the second.
 - It drops requests whose `User-Agent` is curl's; Blood sends `User-Agent: blood`.
 - No change to solomonar was needed, and no quirk.
-- **For M7:** the four codecs hold nothing but names and types, so they are as mechanical as it gets.
-  This service is too small to decide it, though.
 - Not checked: `call` with Blood's own TLS, authentication and `mustUnderstand` against a real server.
 
 The service's WSDL is not in the repository; `codec.blood` was written from it.
+
+## Choices made in M7
+
+Done before M6, because M6 waits for a real endpoint. The four codecs of M5 held nothing but names and
+types, which was the condition for it.
+
+- `@derive(solomonar.Xml)` covers structs: attributes, required, optional and repeated elements. Choices,
+  open types and enumerations stay hand-written, and mix with derived ones.
+- XML names are taken letter for letter, from `name` or the field. There is no automatic casing, so each
+  name on the wire can be searched for.
+- Refused at compile time: no namespace given, two fields with one name, a name XML does not allow, a
+  repeated attribute, enums, generic types, unknown keys.
+- **Blood takes only a literal in an attribute**, not a constant, so each struct repeats its namespace.
+- `Message` is still one line by hand.
+
+**How it was checked:** derived twins of the GetMeter types give the same bytes as the hand-written
+codecs for 1,000 random replies, and the same result or error for some 1,600 made-up ones. Twelve
+deliberate mistakes in the deriver were each caught by a test. The real service of M5 accepts the
+derived requests, by its own schema too.
 
 ## How the reader was checked
 

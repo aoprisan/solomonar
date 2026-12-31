@@ -1,50 +1,28 @@
-/// The service's two operations, written by hand from its WSDL: document/literal, elements qualified,
-/// and an empty SOAPAction for both.
+/// The service's two operations, from its WSDL: document/literal, elements qualified, and an empty
+/// SOAPAction for both.
 namespace numbers
 
 /// The name of its schema, not an address: the messages mean nothing without it.
+/// Blood takes only a literal in an attribute, hence the repeats below.
 pub const NS: str = "http://www.dataaccess.com/webservicesserver/"
 
-@derive(Copy, Eq, Show)
-pub struct NumberToWords { pub number: u64 }
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToWords { @solomonar.Xml(name: "ubiNum") pub number: u64 }
 
-@derive(Eq, Show)
-pub struct NumberToWordsResponse { pub words: str }
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToWordsResponse { @solomonar.Xml(name: "NumberToWordsResult") pub words: str }
 
-@derive(Copy, Eq, Show)
-pub struct NumberToDollars { pub amount: decimal.Decimal }
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToDollars { @solomonar.Xml(name: "dNum") pub amount: decimal.Decimal }
 
-@derive(Eq, Show)
-pub struct NumberToDollarsResponse { pub words: str }
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "http://www.dataaccess.com/webservicesserver/")
+pub struct NumberToDollarsResponse { @solomonar.Xml(name: "NumberToDollarsResult") pub words: str }
 
 impl solomonar.Message for NumberToWords { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToWords" } } }
-
-impl solomonar.Xml for NumberToWords {
-    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.field(NS, "ubiNum", x.number)? }
-    fn read_xml(mut c: solomonar.Cursor) -> NumberToWords fails { solomonar.DecodeError } { NumberToWords { number: c.field<u64>(NS, "ubiNum")? } }
-}
-
 impl solomonar.Message for NumberToWordsResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToWordsResponse" } } }
-
-impl solomonar.Xml for NumberToWordsResponse {
-    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.field(NS, "NumberToWordsResult", x.words)? }
-    fn read_xml(mut c: solomonar.Cursor) -> NumberToWordsResponse fails { solomonar.DecodeError } {
-        NumberToWordsResponse { words: c.field<str>(NS, "NumberToWordsResult")? }
-    }
-}
-
 impl solomonar.Message for NumberToDollars { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToDollars" } } }
-
-impl solomonar.Xml for NumberToDollars {
-    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.field(NS, "dNum", x.amount)? }
-    fn read_xml(mut c: solomonar.Cursor) -> NumberToDollars fails { solomonar.DecodeError } { NumberToDollars { amount: c.field<decimal.Decimal>(NS, "dNum")? } }
-}
-
 impl solomonar.Message for NumberToDollarsResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "NumberToDollarsResponse" } } }
-
-impl solomonar.Xml for NumberToDollarsResponse {
-    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.field(NS, "NumberToDollarsResult", x.words)? }
-    fn read_xml(mut c: solomonar.Cursor) -> NumberToDollarsResponse fails { solomonar.DecodeError } {
-        NumberToDollarsResponse { words: c.field<str>(NS, "NumberToDollarsResult")? }
-    }
-}

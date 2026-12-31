@@ -202,25 +202,29 @@ priv fn some_moment(mut t: std.Tape) -> DateTime {
     DateTime { date: at.date, time: at.time, offset }
 }
 
+priv fn some_reply(mut t: std.Tape) -> GetMeterReply {
+    let readings: Vec<Reading> = []
+    for _ in 0..t.pick(4) {
+        let value = decimal.Decimal.from_i64_scale(t.draw<i64>(), t.pick(20).to_u8()) ?? decimal.Decimal.ZERO
+        readings.push(Reading {
+            unit: if t.bool() { .Some(some_text(mut t)) } else { .None }, at: some_moment(mut t), value,
+            quality: if t.bool() { .Measured } else { .Estimated },
+        })
+    }
+    let day = some_moment(mut t)
+    GetMeterReply {
+        active: t.bool(), serial: some_text(mut t),
+        installed: if t.bool() { .Some(Date { date: day.date, offset: day.offset }) } else { .None },
+        model: match t.pick(3) { 0 => .None, 1 => .Some(.Nil), _ => .Some(.Value(some_text(mut t))) },
+        readings, seal: if t.bool() { .Some(Base64 { bytes: t.bytes(9) }) } else { .None },
+    }
+}
+
 test "decode(encode(x)) == x" {
     verify.property(seed: 46, trials: 1000) { mut t =>
         let request = GetMeter { serial: some_text(mut t), since: if t.bool() { .Some(some_moment(mut t)) } else { .None } }
         if (try decode<GetMeter>(sent(request) ?? { return false })) != .Ok(request) { return false }
-        let readings: Vec<Reading> = []
-        for _ in 0..t.pick(4) {
-            let value = decimal.Decimal.from_i64_scale(t.draw<i64>(), t.pick(20).to_u8()) ?? { return false }
-            readings.push(Reading {
-                unit: if t.bool() { .Some(some_text(mut t)) } else { .None }, at: some_moment(mut t), value,
-                quality: if t.bool() { .Measured } else { .Estimated },
-            })
-        }
-        let day = some_moment(mut t)
-        let x = GetMeterReply {
-            active: t.bool(), serial: some_text(mut t),
-            installed: if t.bool() { .Some(Date { date: day.date, offset: day.offset }) } else { .None },
-            model: match t.pick(3) { 0 => .None, 1 => .Some(.Nil), _ => .Some(.Value(some_text(mut t))) },
-            readings, seal: if t.bool() { .Some(Base64 { bytes: t.bytes(9) }) } else { .None },
-        }
+        let x = some_reply(mut t)
         (try decode<GetMeterReply>(sent(x) ?? { return false })) == .Ok(x)
     }
 }

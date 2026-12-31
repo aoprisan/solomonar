@@ -1,0 +1,139 @@
+/// `@derive(solomonar.Xml)`: the codec of a struct whose fields are the element's attributes and children,
+/// in the order of the schema's sequence.
+///
+///     @derive(solomonar.Xml)
+///     @solomonar.Xml(ns: "urn:example:meters")
+///     pub struct Reading {
+///         @solomonar.Xml(name: "unit", attr: true) pub unit: Option<str>
+///         @solomonar.Xml(name: "At") pub at: solomonar.DateTime
+///         @solomonar.Xml(name: "Note") pub notes: Vec<str>
+///     }
+///
+/// `Option<T>` may be absent, `Vec<T>` is every element of that name in a row, anything else is required.
+/// What it writes is what one would write by hand, with the same errors. A choice, an open type or an
+/// enumeration still takes a hand-written `Xml`, and the two mix freely.
+namespace solomonar
+
+/// The keys of `@solomonar.Xml(..)`.
+pub struct XmlAttrs {
+    /// On the struct: the namespace of its child elements. Required, `""` for none, so that forgetting it is
+    /// no surprise at run time. On a field: this field's own namespace.
+    pub ns: str = ""
+    /// On a field: its name in XML. Without it, the field's own name, letter for letter.
+    pub name: str = ""
+    /// On a field: an attribute, in no namespace unless the field has `ns`.
+    pub attr: bool = false
+}
+
+@derive(Copy)
+priv enum Many { One, Optional, List }
+
+priv struct Part { field: std.meta.Field, uri: str, local: str, attr: bool, many: Many, item: std.meta.Ty }
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails { std.meta.Refused } {
+    let attr = std.meta.attr_bool(f.attrs, "attr")?
+    let local = std.meta.attr_str(f.attrs, "name", f.name)?
+    if !is_ncname(local) { fail refuse(f.name, "`$local` is not an XML name") }
+    // Unprefixed attributes are in no namespace, whatever their element is in.
+    let uri = std.meta.attr_str(f.attrs, "ns", if attr { "" } else { ns })?
+    let (many, item) = if std.meta.instance_item(s, f.ty, "std.Option") is .Some(t) {
+        (Many.Optional, t)
+    } else if std.meta.instance_item(s, f.ty, "std.Vec") is .Some(t) {
+        (Many.List, t)
+    } else {
+        (Many.One, f.ty)
+    }
+    if attr && many is .List { fail refuse(f.name, "an attribute occurs once, so it cannot be a `Vec`") }
+    Part { field: f.clone(), uri, local, attr, many, item }
+}
+
+priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "solomonar.Xml")?
+    let .Struct { linear: false, fields } = std.meta.def_info(s, s.target).shape else {
+        fail refuse("", "`solomonar.Xml` is derived for plain structs; for an enumeration implement `Scalar`, then `Xml` with `scalar`")
+    }
+    let header = std.meta.def_attrs(s, s.target)
+    if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? {
+        fail refuse("", "`name` and `attr` belong on a field; `Message` names the element")
+    }
+    if !fields.is_empty() && !std.meta.has_attr(header, "ns")? {
+        fail refuse("", "say which namespace the elements are in: `@solomonar.Xml(ns: \"...\")`, or `ns: \"\"` for none")
+    }
+    let ns = std.meta.attr_str(header, "ns", "")?
+    let parts: Vec<Part> = []
+    for f in fields {
+        let part = plan_part(s, f, ns)?
+        for p in parts {
+            if p.attr == part.attr && p.local == part.local && p.uri == part.uri {
+                fail refuse(f.name, "`${part.local}` is already the name of `${p.field.name}`")
+            }
+        }
+        parts.push(part)
+    }
+    parts
+}
+
+/// Attributes first, as they belong in the start tag, then the elements in order.
+priv fn derive_write(mut b: std.meta.Builder, parts: [Part]) -> std.meta.Expr {
+    let x = std.meta.param(mut b, 0)
+    let w = std.meta.param(mut b, 1)
+    let stmts: Vec<std.meta.Expr> = []
+    for attrs in [true, false] {
+        for p in parts {
+            if p.attr != attrs { continue }
+            let uri = p.uri.clone()
+            let local = p.local.clone()
+            let value: std.meta.Expr = quote { $x.$(p.field.name) }
+            stmts.push(match (p.attr, p.many) {
+                (true, .Optional) => quote { derive_write_optional_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
+                (true, _) => quote { derive_write_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
+                (_, .Optional) => quote { Writer.optional::<$(p.item)>(mut $w, $uri, $local, $value)? }
+                (_, .List) => quote { Writer.list::<$(p.item)>(mut $w, $uri, $local, $value)? }
+                _ => quote { Writer.field::<$(p.item)>(mut $w, $uri, $local, $value)? }
+            })
+        }
+    }
+    std.meta.block_stmts(mut b, stmts)
+}
+
+priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]) -> std.meta.Expr {
+    let c = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = []
+    for p in parts {
+        let uri = p.uri.clone()
+        let local = p.local.clone()
+        let value: std.meta.Expr = match (p.attr, p.many) {
+            (true, .Optional) => quote { Cursor.attr::<$(p.item)>($c, $uri, $local)? }
+            (true, _) => quote { Cursor.required_attr::<$(p.item)>($c, $uri, $local)? }
+            (_, .Optional) => quote { Cursor.optional::<$(p.item)>(mut $c, $uri, $local)? }
+            (_, .List) => quote { Cursor.list::<$(p.item)>(mut $c, $uri, $local)? }
+            _ => quote { Cursor.field::<$(p.item)>(mut $c, $uri, $local)? }
+        }
+        inits.push(std.meta.FieldInit { name: p.field.name.clone(), value })
+    }
+    std.meta.quote_record(mut b, target, inits)
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let parts = plan_parts(s)?
+        let b = std.meta.builder(s)
+        let write = derive_write(mut b, parts)
+        let read = derive_read(mut b, s.target, parts)
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "write_xml", overflow: .Default, body: write },
+            std.meta.ImplFn { name: "read_xml", overflow: .Default, body: read },
+        ])
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+priv fn derive_write_attr<T: Scalar>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } { w.attr(uri, local, T.to_xsd(x)?)? }
+
+priv fn derive_write_optional_attr<T: Scalar>(mut w: Writer, uri: str, local: str, x: Option<T>) fails { EncodeError } {
+    if x is .Some(v) { derive_write_attr<T>(mut w, uri, local, v)? }
+}

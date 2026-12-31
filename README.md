@@ -6,18 +6,33 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** M5. `call` sends a typed request over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security
-UsernameToken, and returns a typed reply or an error that says what went wrong and whether the server
-may have acted. It has worked against one real server, a public test service without a login
-([examples/numbers](examples/numbers/README.md)). The API will still change.
+**Status:** M7; M6, an awkward real endpoint, is still to come. `call` sends a typed request over SOAP
+1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed reply or an error that
+says what went wrong and whether the server may have acted. It has worked against one real server, a
+public test service without a login ([examples/numbers](examples/numbers/README.md)). The API will
+still change.
 
 ```blood
 let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version: .V11 }
 let reply = solomonar.call<GetMeter, GetMeterReply>(endpoint, "urn:GetMeter", request)?
 ```
 
-The caller provides `http.Client`, and writes the codecs for its own types; `examples/numbers`
-shows a small program.
+Most message types need only their names in XML:
+
+```blood
+@derive(solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct GetMeter {
+    @solomonar.Xml(name: "Serial") pub serial: str
+    @solomonar.Xml(name: "Since") pub since: Option<solomonar.DateTime>
+}
+
+impl solomonar.Message for GetMeter {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:meters", local: "GetMeter" } }
+}
+```
+
+The caller provides `http.Client`; `examples/numbers` is a small complete program.
 
 ## Working on it
 

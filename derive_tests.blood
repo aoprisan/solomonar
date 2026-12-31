@@ -1,0 +1,152 @@
+/// The derived codecs against the hand-written ones of `getmeter_tests.blood`: same bytes, same values,
+/// same errors.
+namespace solomonar
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+priv struct DReading {
+    @solomonar.Xml(name: "At") at: DateTime
+    @solomonar.Xml(name: "Value") value: decimal.Decimal
+    // Declared after elements, yet it has to end up in the start tag.
+    @solomonar.Xml(attr: true) unit: Option<str>
+    @solomonar.Xml(name: "Quality") quality: Quality
+}
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+priv struct DReply {
+    @solomonar.Xml(attr: true) active: bool
+    @solomonar.Xml(name: "Serial") serial: str
+    @solomonar.Xml(name: "Installed") installed: Option<Date>
+    @solomonar.Xml(name: "Model") model: Option<Nillable<str>>
+    @solomonar.Xml(name: "Reading") readings: Vec<DReading>
+    @solomonar.Xml(name: "Seal") seal: Option<Base64>
+}
+
+impl Message for DReply { fn element() -> Name { Name { uri: M, local: "GetMeterReply" } } }
+
+test "a derived codec writes and reads what the hand-written one does" {
+    verify.property(seed: 71, trials: 1000) { mut t =>
+        let x = some_reply(mut t)
+        let by_hand = sent(x) ?? { return false }
+        let derived = decode<DReply>(by_hand) ?? { return false }
+        if derived.serial != x.serial || derived.readings.len() != x.readings.len() { return false }
+        (try sent(derived)) == .Ok(by_hand)
+    }
+}
+
+/// The error, or the value written again, so that two types can be compared.
+priv fn outcome<T: Xml + Message>(f: Fragment) -> Result<Fragment, DecodeError> {
+    match (try decode<T>(f)) {
+        .Ok(x) => .Ok(sent(x) ?? { assert false; f.clone() })
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+test "and refuses the same messages for the same reasons" {
+    let reading = "<At>2026-01-01T00:00:00</At><Value>1.50</Value><Quality>Measured</Quality>"
+    let pieces = [
+        "<Serial>7</Serial>", "<Installed>2026-01-01</Installed>", "<Model xsi:nil=\"1\"/>", "<Reading unit=\"m\">$reading</Reading>",
+        "<Seal>AA==</Seal>", "<Installed/>", "<Reading/>", "<Reading xsi:nil=\"1\"/>", "<Reading>$reading<At/></Reading>", "<Seal xmlns=\"\"/>", "x",
+    ]
+    let refused: u64 = 0
+    let taken: u64 = 0
+    for a in pieces { for b in pieces { for c in pieces {
+        for attrs in ["active=\"1\"", "active=\"1\" other=\"\"", ""] {
+            if attrs != "active=\"1\"" && a != b { continue }
+            let f = reply(attrs, "$a$b$c")
+            let derived = outcome<DReply>(f)
+            assert derived == outcome<GetMeterReply>(f)
+            if derived is .Ok(_) { taken += 1 } else { refused += 1 }
+        }
+    } } }
+    assert taken > 5 && refused > 500
+}
+
+@derive(Copy, Eq, Show, Xml)
+priv struct Ping {}
+impl Message for Ping { fn element() -> Name { Name { uri: "urn:a", local: "Ping" } } }
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "")
+priv struct Mixed {
+    @solomonar.Xml(attr: true) id: u8
+    @solomonar.Xml(attr: true, name: "id", ns: "urn:b") other_id: Option<u8>
+    id_text: str
+    @solomonar.Xml(ns: "urn:b") tag: Vec<str>
+    ping: Option<Ping>
+}
+impl Message for Mixed { fn element() -> Name { Name { uri: "urn:a", local: "Mixed" } } }
+
+test "an empty struct is an empty element" {
+    assert outcome<Ping>(Fragment { name: Name { uri: "urn:a", local: "Ping" }, xml: "<Ping xmlns=\"urn:a\"/>" }) is .Ok(_)
+    assert outcome<Ping>(Fragment { name: Name { uri: "urn:a", local: "Ping" }, xml: "<Ping xmlns=\"urn:a\"><b/></Ping>" }) is .Err(.UnexpectedElement { .. })
+}
+
+test "names default to the field's, and a field can have its own namespace" {
+    let x = Mixed { id: 1, other_id: .Some(2), id_text: "t", tag: ["u", "v"], ping: .Some(Ping {}) }
+    let f = sent(x)?
+    assert decode<Mixed>(f)? == x
+    let by_hand = "<a:Mixed xmlns:a=\"urn:a\" xmlns:b=\"urn:b\" b:id=\"2\" id=\"1\"><id_text>t</id_text><b:tag>u</b:tag><b:tag>v</b:tag><ping/></a:Mixed>"
+    assert decode<Mixed>(Fragment { name: f.name.clone(), xml: by_hand })? == x
+}
+
+priv fn str_attr(key: str, value: str) -> std.meta.AttrArg { std.meta.AttrArg { key: key.clone(), value: .Str { value: value.clone() } } }
+
+/// A struct's schema with fields of type `str` (type 0), or `Vec<str>` (type 1).
+priv fn schema_of(header: Vec<std.meta.AttrArg>, fields: Vec<std.meta.Field>) -> std.meta.Schema {
+    let def = std.meta.Def { id: 0 }
+    let info = std.meta.DefInfo { name: "T", has_origin: true, shape: .Struct { linear: false, fields: fields.clone() }, path: "t.T", generic_path: "", type_args: [] }
+    let vec = std.meta.DefInfo { name: "Vec", has_origin: true, shape: .Other, path: "std.Vec", generic_path: "std.Vec", type_args: [std.meta.Ty { id: 0 }] }
+    std.meta.Schema {
+        target: def, trait_def: std.meta.Def { id: 2 }, defs: [info, vec], types: [.Str, .Named { def: std.meta.Def { id: 1 }, args: [std.meta.Ty { id: 0 }] }],
+        implemented: [], uses: [], def_attrs: [header.clone()],
+    }
+}
+
+priv fn a_field(name: str, ty: u64, attrs: Vec<std.meta.AttrArg>) -> std.meta.Field {
+    std.meta.Field { name: name.clone(), ty: std.meta.Ty { id: ty }, born: "", attrs: attrs.clone(), refined: .None }
+}
+
+priv fn derive_refusal(header: Vec<std.meta.AttrArg>, fields: Vec<std.meta.Field>) -> str {
+    match derive_xml(schema_of(header, fields)) { .Refuse { field, reason } => "$field: $reason", _ => "derived" }
+}
+
+priv fn an_ns() -> std.meta.AttrArg { str_attr("ns", "urn:a") }
+priv fn as_attr() -> std.meta.AttrArg { std.meta.AttrArg { key: "attr", value: .Bool { value: true } } }
+priv fn a_str() -> std.meta.Field { a_field("a", 0, []) }
+
+test "what cannot be derived faithfully does not compile" {
+    assert derive_refusal([an_ns()], [a_str(), a_field("b", 1, [])]) == "derived"
+    assert derive_refusal([], [a_str()]).contains("say which namespace")
+    assert derive_refusal([an_ns(), str_attr("name", "T")], [a_str()]).contains("belong on a field")
+    assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a")])]) == "b: `a` is already the name of `a`"
+    // The same name as an attribute, or in another namespace, is another name.
+    assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a"), as_attr()]), a_field("c", 0, [str_attr("name", "a"), str_attr("ns", "")])]) == "derived"
+    for bad in ["", "a b", "p:a", "1a"] { assert derive_refusal([an_ns()], [a_field("b", 0, [str_attr("name", bad)])]) == "b: `$bad` is not an XML name" }
+    assert derive_refusal([an_ns()], [a_field("b", 1, [as_attr()])]) == "b: an attribute occurs once, so it cannot be a `Vec`"
+}
+
+priv type Percent = u8 where self <= 100
+
+impl Xml for Percent {
+    fn write_xml(x: Percent, mut w: Writer) fails { EncodeError } { w.scalar<u8>(x)? }
+    fn read_xml(mut c: Cursor) -> Percent fails { DecodeError } {
+        Percent.check(c.scalar<u8>()?) ?? { fail .BadValue { path: path_of(c), expected: "Percent" } }
+    }
+}
+
+@derive(Copy, Xml)
+@solomonar.Xml(ns: "")
+priv struct Charge { level: Percent, floor: Option<Percent> }
+impl Message for Charge { fn element() -> Name { Name { uri: "", local: "c" } } }
+
+priv fn charge(level: str, floor: str) -> Result<Charge, DecodeError> {
+    try decode<Charge>(Fragment { name: Name { uri: "", local: "c" }, xml: "<c><level>$level</level><floor>$floor</floor></c>" })
+}
+
+test "a refined type with a codec of its own keeps its rule" {
+    assert charge("100", "7") is .Ok(x) && x.level == 100 && x.floor is .Some(7)
+    assert charge("101", "7") is .Err(.BadValue { path: "c/level", expected: "Percent" })
+    assert charge("1", "101") is .Err(.BadValue { path: "c/floor", expected: "Percent" })
+}

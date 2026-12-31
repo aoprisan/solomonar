@@ -18,6 +18,9 @@ pub const XSI_NS: str = "http://www.w3.org/2001/XMLSchema-instance"
 /// whoever contains it.
 ///
 /// Attributes that `read_xml` does not ask for are ignored, elements and text are not.
+///
+/// `@derive(solomonar.Xml)` writes it for a struct: see `XmlAttrs`.
+@deriver(solomonar.derive_xml, attrs: solomonar.XmlAttrs)
 pub trait Xml {
     /// `w` stands in the element's open start tag, so attributes come first.
     fn write_xml(x: Self, mut w: Writer) fails { EncodeError }
