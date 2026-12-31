@@ -8,6 +8,7 @@ priv fn meters() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfor
 test "the generated code is what is checked in" {
     provide { std.sys.SystemFs } {
         assert generate(std.bytes.of_str(meters()?), [], "wsdl2blood", [])? == std.sys.Fs.read_text("tools/wsdl2blood/meters_tests.blood")?
+        assert generate(std.sys.Fs.read("tools/soapserver/service.wsdl")?, [], "soapserver", [])? == std.sys.Fs.read_text("tools/soapserver/codec_tests.blood")?
     }
 }
 

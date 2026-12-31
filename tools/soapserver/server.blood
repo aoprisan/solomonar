@@ -1,0 +1,135 @@
+/// The connections: one request each, one after the other, over plain HTTP or TLS 1.3.
+namespace soapserver
+
+priv const MAX_LINE: u64 = 8192
+priv const MAX_BODY: u64 = 1_048_576
+
+/// Listens on loopback only: the server is made to misbehave, and its password is in its source. The port
+/// comes back for a caller that asked for 0, any free one.
+pub fn listen(port: u16) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = http.listen_on(http.LOOPBACK, port)?
+    let bound = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Net.local_port(listener)?
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move listener)
+            fail e
+        }
+    }
+    (move listener, bound)
+}
+
+/// For `localhost`, both in PEM.
+pub struct Certificate {
+    pub chain: Vec<u8>
+    pub key: Vec<u8>
+}
+
+/// It does not parse, or its key is not the one that belongs to it.
+@derive(Copy)
+pub struct BadCertificate {}
+
+/// Answers until `stop` is set, over TLS if there is a certificate. A connection that fails is dropped and
+/// the next one served.
+pub fn serve(listener: std.os.Fd, certificate: Option<Certificate>, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { BadCertificate } {
+    let identity: Option<tls.Server> = match certificate {
+        .None => .None
+        .Some(c) => .Some(open_identity(c) catch { _ => fail BadCertificate {} })
+    }
+    let memory = Memory.new()
+    while !stop.load(.Acquire) {
+        let fd = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            }
+        }
+        let until = std.sys.Clock.now() + 10_000_000_000
+        let _ = connection(move fd, identity, until, mut memory)
+    }
+    if move identity is .Some(server) { tls.Tls.close_server(move server) }
+}
+
+priv fn open_identity(c: Certificate) -> tls.Server needs { tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    let own = tls.ServerIdentity.from_pem(c.chain, c.key, ["localhost"])?
+    tls.Tls.open_server(tls.ServerConfig { identities: [own], fallback: .Some(0), alpn: ["http/1.1"] })?
+}
+
+/// Whether an answer went out. Nobody has to know why not: a client that hangs up is part of the tests.
+priv fn connection(move fd: std.os.Fd, identity: Option<tls.Server>, until: u64, mut memory: Memory) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let s = open_socket(move fd, identity, until) catch { Dropped {} => return false }
+    let done = try exchange(mut s, until, mut memory)
+    s.close()
+    done.is_ok()
+}
+
+@derive(Copy)
+priv struct Dropped {}
+
+priv fn open_socket(move fd: std.os.Fd, identity: Option<tls.Server>, until: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Dropped } {
+    match identity {
+        .None => http.Socket.from_fd(move fd) catch { _ => fail Dropped {} }
+        .Some(server) => {
+            let random = std.sys.Random.bytes(32) catch {
+                _ => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail Dropped {}
+                }
+            }
+            let seed = tls.array32(random)
+            let hs = tls.io.Handshake.server_manual(server, move fd, seed) catch { _ => fail Dropped {} }
+            http.Socket.handshake(move hs, until) catch { _ => fail Dropped {} }
+        }
+    }
+}
+
+priv fn exchange(mut s: http.Socket, until: u64, mut memory: Memory)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Dropped } {
+    let r = read_request(mut s, until)?
+    let reply = answer(r, std.sys.Clock.wall(), mut memory)
+    let sent = reply.body.len()
+    match reply.trouble {
+        .None => {}
+        .Slow { millis } => std.sys.Clock.sleep(std.time.millis(millis))
+        .Cut => sent /= 2
+        .HangUp => return
+    }
+    let more = if reply.status == 401 { "WWW-Authenticate: Basic realm=\"test\"\r\n" } else { "" }
+    let head = "HTTP/1.1 ${reply.status} Test\r\nContent-Type: ${reply.content_type}\r\nContent-Length: ${reply.body.len()}\r\n${more}Connection: close\r\n\r\n"
+    s.write_all(std.bytes.of_str(head), until) catch { _ => fail Dropped {} }
+    s.write_all(reply.body[..sent], until) catch { _ => fail Dropped {} }
+}
+
+/// A POST with a `Content-Length`, which is what SOAP clients send.
+priv fn read_request(mut s: http.Socket, until: u64) -> Request needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Dropped } {
+    let first = std.text.split(read_line(mut s, until)?, " ")
+    if first.len() != 3 || first[0] != "POST" { fail Dropped {} }
+    let headers: Vec<(str, str)> = []
+    let length: u64 = 0
+    loop {
+        let line = read_line(mut s, until)?
+        if line == "" { break }
+        let at = std.text.find(line, ":") ?? { fail Dropped {} }
+        let name = std.text.ascii_lower_str(line[..at].clone())
+        let value = std.text.trim(line[at + 1..])
+        if name == "content-length" { length = solomonar.Scalar.from_xsd<u64>(value) ?? { fail Dropped {} } }
+        headers.push((name, value.clone()))
+    }
+    if length > MAX_BODY || headers.len() > 100 { fail Dropped {} }
+    let body = std.bytes.Bytes.new()
+    while body.len() < length {
+        let got = s.read(mut body, length - body.len(), until) catch { _ => fail Dropped {} }
+        if got == 0 { fail Dropped {} }
+    }
+    Request { path: first[1].clone(), headers, body: std.bytes.Bytes.into_vec(move body) }
+}
+
+priv fn read_line(mut s: http.Socket, until: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Dropped } {
+    let line = s.read_line_str(MAX_LINE, until) catch { _ => fail Dropped {} }
+    let text = line ?? { fail Dropped {} }
+    if text.ends_with("\r") { text[..text.len() - 1].clone() } else { text }
+}

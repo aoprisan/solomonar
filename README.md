@@ -10,7 +10,9 @@ the balaur, a dragon. Here the balaur is SOAP.
 typed request over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed
 reply or an error that says what went wrong and whether the server may have acted. It has worked
 against two real servers, both public test services: [numbers](examples/numbers/README.md) and
-[vies](examples/vies/README.md). Neither has a login, so logins are tested against a stub only.
+[vies](examples/vies/README.md). Neither has a login. Logins are tested against
+[our own server](tools/soapserver/README.md), and WSS4J, the Java library for WS-Security, accepts them; no real
+service has been asked yet.
 
 ```blood
 let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version: .V11 }
@@ -37,7 +39,7 @@ The caller provides `http.Client`; `examples/vies` is a small complete program.
 
 ## Working on it
 
-Needs Blood 0.0.28 (pinned in `workspace.blood`), Clang 16+ and [just](https://just.systems).
+Needs Blood 0.0.28 (pinned in `workspace.blood`), Clang 16+, `openssl` for the tests, and [just](https://just.systems).
 `just ci` runs `check`, `test` and `lint`; a change is done when all three pass.
 
 - [docs/FINDINGS.md](docs/FINDINGS.md): what the toolchain really does, and how it was checked
