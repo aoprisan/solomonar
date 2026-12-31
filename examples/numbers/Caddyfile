@@ -1,0 +1,12 @@
+# A TLS 1.2 proxy on this machine for the example. Run it with SOAP_HOST=<the service's host name>.
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:18080 {
+	reverse_proxy https://{$SOAP_HOST} {
+		# Without the port: this server redirects requests for `host:443`.
+		header_up Host {$SOAP_HOST}
+	}
+}

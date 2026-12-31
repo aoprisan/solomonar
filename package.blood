@@ -3,7 +3,6 @@
 Package {
     name: "solomonar"
     version: "0.0.1"
-    toolchain: "0.0.28"
     // A ceiling for dependencies too, so it has to hold what `http` asks for. solomonar itself uses the
     // `http.Client`, `Clock` and `Random` services its caller provides, and its tests read fixtures/.
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
@@ -11,11 +10,6 @@ Package {
         Dep { name: "xml", source: .Blood }
         Dep { name: "decimal", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    ]
-    grants: [
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

@@ -143,6 +143,27 @@ Everything written back was valid, and booleans, numbers and base64 kept their v
 - Eleven deliberate defects in `call.blood` and `security.blood` each failed at least one test.
 - Not checked: `call` over TLS, and any real server.
 
+## What the first real server showed (M5)
+
+Run on 2026-12-31 with `examples/numbers`, Caddy 2.11.9 as the TLS proxy, and a public test service.
+
+- Both operations worked in both SOAP versions. The service's own schema accepts our requests and its
+  replies. Its recorded faults, status 500 in both versions, are read as faults.
+- **It speaks TLS 1.2 only.** `openssl s_client -tls1_3` is reset, `-tls1_2` connects and verifies. So
+  the very first server tried already needs the TLS proxy.
+- **The proxy must send the right `Host`.** With `host:443` the server answers 301 and an HTML page,
+  which came back as `NotSoap` with that page in the excerpt. Caddy's `--change-host-header` does this.
+- Its 1.2 fault has no `xml:lang`, which SOAP 1.2 requires. We read it with an empty `lang`.
+- It answers nonsense for a number that is not one (`abc` gives "fifteen million..." with a 200), and
+  puts "number too large" in an ordinary reply. Typed requests rule out the first, not the second.
+- It drops requests whose `User-Agent` is curl's; Blood sends `User-Agent: blood`.
+- No change to solomonar was needed, and no quirk.
+- **For M7:** the four codecs hold nothing but names and types, so they are as mechanical as it gets.
+  This service is too small to decide it, though.
+- Not checked: `call` with Blood's own TLS, authentication and `mustUnderstand` against a real server.
+
+The service's WSDL is not in the repository; `codec.blood` was written from it.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

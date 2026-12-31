@@ -1,10 +1,15 @@
 # Endpoints
 
-Phase 0 is blocked: `fixtures/` holds no WSDL, XSD or sample messages yet, so nothing below is
-filled in. Use an alias for each endpoint, never its real URL.
+Phase 0 is still open: no WSDL, XSD or sample message of an endpoint this library is meant for has
+arrived yet. `numbers` is a public test service, used by `examples/numbers`. Use an alias for each
+endpoint, never its real URL.
 
 | Endpoint | SOAP version | Style (doc/literal, rpc) | Auth | TLS versions | mTLS | WS-Addressing | Signed or encrypted | MTOM | XSD features used |
 |---|---|---|---|---|---|---|---|---|---|
+| `numbers` | 1.1 and 1.2 | doc/literal, wrapped | none | 1.2 only | no | no | no | no | sequence, unsignedLong, decimal, string |
+
+`numbers` needs a local TLS proxy, because Blood speaks TLS 1.3 only; everything else about it is in
+scope.
 
 A WSDL and its XSDs answer the version, style, WS-Addressing and XSD columns, and signing or MTOM
 when it carries WS-Policy. Sample messages confirm them. TLS versions and mTLS are not in a WSDL:

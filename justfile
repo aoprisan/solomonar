@@ -1,4 +1,4 @@
-# `blood` normally lives in ~/.blood/bin; the toolchain version is pinned in package.blood.
+# `blood` normally lives in ~/.blood/bin; the toolchain version is pinned in workspace.blood.
 export PATH := env("HOME") / ".blood/bin" + ":" + env("PATH")
 
 default: ci
