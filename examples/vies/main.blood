@@ -1,0 +1,44 @@
+/// Usage: vies URL COUNTRY NUMBER [TRADER-NAME]
+namespace vies
+
+priv const USAGE: str = "usage: vies URL COUNTRY NUMBER [TRADER-NAME]"
+
+/// The answer, or a message ready to print.
+priv fn run(args: [str]) -> Result<str, str> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    if args.len() != 3 && args.len() != 4 { return .Err(USAGE) }
+    let endpoint = solomonar.Endpoint { url: args[0].clone(), version: .V11 }
+    let (country, number) = (args[1].clone(), args[2].clone())
+    try {
+        if args.len() == 3 {
+            let r = solomonar.call<CheckVat, CheckVatResponse>(endpoint, "", CheckVat { country, number })?
+            let name = if r.name is .Some(.Value(n)) { n.clone() } else { "no name given" }
+            .Ok("${if r.valid { "valid" } else { "not valid" }} on ${r.asked_on}: $name")
+        } else {
+            let request = CheckVatApprox { country, number, trader_name: .Some(args[3].clone()) }
+            let r = solomonar.call<CheckVatApprox, CheckVatApproxResponse>(endpoint, "", request)?
+            let name = if r.name_match is .Some(m) { "$m" } else { "not compared" }
+            .Ok("${if r.valid { "valid" } else { "not valid" }} on ${r.asked_on}, name: $name, proof: ${r.request_id}")
+        }
+    } catch {
+        // The service's own error codes, such as MS_UNAVAILABLE, come as the message.
+        solomonar.CallError.Fault { fault, .. } => .Err("the service refused: ${fault.message()}")
+        e => .Err("$e")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        // Blood's own TLS, which its authors call unaudited. Fine for a public test service, not for more.
+        let result = provide { tls.Unaudited, http.Client.Reactor(http.ClientReactorConfig.default()) } { run(std.os.args()) }
+        match result {
+            .Ok(text) => {
+                std.sys.Stdio.write_out("$text\n") ?? ()
+                0
+            }
+            .Err(text) => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}

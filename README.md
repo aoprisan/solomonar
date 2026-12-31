@@ -6,11 +6,11 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** M7; M6, an awkward real endpoint, is still to come. `call` sends a typed request over SOAP
-1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed reply or an error that
-says what went wrong and whether the server may have acted. It has worked against one real server, a
-public test service without a login ([examples/numbers](examples/numbers/README.md)). The API will
-still change.
+**Status:** all planned milestones are done, but the API is not v0.1 yet. `call` sends a typed request
+over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed reply or an
+error that says what went wrong and whether the server may have acted. It has worked against two real
+servers, both public test services without a login: [numbers](examples/numbers/README.md) and
+[vies](examples/vies/README.md).
 
 ```blood
 let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version: .V11 }
@@ -32,7 +32,7 @@ impl solomonar.Message for GetMeter {
 }
 ```
 
-The caller provides `http.Client`; `examples/numbers` is a small complete program.
+The caller provides `http.Client`; `examples/vies` is a small complete program.
 
 ## Working on it
 

@@ -2,6 +2,8 @@
 /// sends `12,5` or `yes` is noticed rather than guessed at.
 namespace solomonar
 
+/// `@derive(solomonar.Scalar)` writes it for an enumeration: see `ScalarAttrs`.
+@deriver(solomonar.derive_scalar, attrs: solomonar.ScalarAttrs)
 pub trait Scalar {
     /// The schema type, for error messages.
     fn xsd_name() -> str

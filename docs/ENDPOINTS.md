@@ -1,12 +1,14 @@
 # Endpoints
 
 Phase 0 is still open: no WSDL, XSD or sample message of an endpoint this library is meant for has
-arrived yet. `numbers` is a public test service, used by `examples/numbers`. Use an alias for each
+arrived yet. `numbers` and `vies-test` are public test services, used by the programs in
+`examples/`. Use an alias for each
 endpoint, never its real URL.
 
 | Endpoint | SOAP version | Style (doc/literal, rpc) | Auth | TLS versions | mTLS | WS-Addressing | Signed or encrypted | MTOM | XSD features used |
 |---|---|---|---|---|---|---|---|---|---|
 | `numbers` | 1.1 and 1.2 | doc/literal, wrapped | none | 1.2 only | no | no | no | no | sequence, unsignedLong, decimal, string |
+| `vies-test` | 1.1 | doc/literal, wrapped | none | 1.2 and 1.3 | no | no | no | no | sequence, optional and nillable, date, boolean, enumeration, pattern |
 
 `numbers` needs a local TLS proxy, because Blood speaks TLS 1.3 only; everything else about it is in
 scope.

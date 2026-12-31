@@ -150,3 +150,42 @@ test "a refined type with a codec of its own keeps its rule" {
     assert charge("101", "7") is .Err(.BadValue { path: "c/level", expected: "Percent" })
     assert charge("1", "101") is .Err(.BadValue { path: "c/floor", expected: "Percent" })
 }
+
+@derive(Copy, Eq, Show, Scalar, Xml)
+priv enum Colour { Red, @solomonar.Scalar(text: "dark blue") Blue, @solomonar.Scalar(text: "") Unset }
+
+@derive(Copy, Eq, Show, Xml)
+@solomonar.Xml(ns: "")
+priv struct Paint { @solomonar.Xml(attr: true) old: Option<Colour>, new: Colour }
+impl Message for Paint { fn element() -> Name { Name { uri: "", local: "p" } } }
+
+test "an enumeration is its values and nothing else" {
+    for (c, text) in [(Colour.Red, "Red"), (.Blue, "dark blue"), (.Unset, "")] {
+        assert Scalar.to_xsd(c)? == text && Scalar.from_xsd<Colour>(text) == .Some(c)
+        let x = Paint { old: .Some(c), new: c }
+        assert decode<Paint>(sent(x)?)? == x
+    }
+    assert Scalar.from_xsd<Colour>("\n dark blue ") == .Some(.Blue)
+    for bad in ["red", "Blue", "Unset", "dark  blue"] { assert Scalar.from_xsd<Colour>(bad) is .None }
+    let wrong = try decode<Paint>(Fragment { name: Name { uri: "", local: "p" }, xml: "<p><new>Green</new></p>" })
+    assert wrong == .Err(.BadValue { path: "p/new", expected: "Colour" })
+}
+
+priv fn enum_refusal(header: Vec<std.meta.AttrArg>, variants: Vec<(str, Vec<std.meta.AttrArg>, Vec<std.meta.Field>)>) -> str {
+    let s = schema_of(header, [])
+    s.defs[0].shape = .Enum { linear: false, variants: [std.meta.Variant { name: n.clone(), fields: f.clone(), attrs: a.clone() } for (n, a, f) in variants] }
+    let of_scalar = match derive_scalar(s) { .Refuse { field, reason } => "$field: $reason", _ => "derived" }
+    let of_xml = match derive_xml(s) { .Refuse { field, reason } => "$field: $reason", _ => "derived" }
+    "$of_scalar | $of_xml"
+}
+
+test "an enum that is no enumeration does not compile" {
+    assert enum_refusal([], [("A", [], []), ("B", [str_attr("text", "b")], [])]) == "derived | derived"
+    let fields = "A: a value of an enumeration is just text, so it has no fields"
+    assert enum_refusal([], [("A", [], [a_str()])]) == "$fields | $fields"
+    assert enum_refusal([], []) == ": an enumeration needs a value | : an enumeration needs a value"
+    assert enum_refusal([], [("A", [], []), ("B", [str_attr("text", "A")], [])]).starts_with("B: `A` is already the text of `A`")
+    assert enum_refusal([], [("A", [str_attr("text", " a")], [])]).starts_with("A: ` a` starts or ends")
+    assert enum_refusal([str_attr("text", "x")], [("A", [], [])]).starts_with(": `text` belongs on a variant")
+    assert enum_refusal([an_ns()], [("A", [], [])]).ends_with("| : an enumeration takes no `@solomonar.Xml(..)`")
+}

@@ -1,0 +1,41 @@
+/// The service's recorded replies, served by the stub.
+namespace vies
+
+priv const URL: str = "https://vies.example/soap"
+
+/// Runs the program's own code against one recorded reply. The server sends its faults with status 200.
+priv fn answer(file: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.sys.Fs.read("fixtures/vies/$file.xml")?
+    let headers = http.ClientHeaders.new()
+    headers.set("Content-Type", "text/xml; charset=UTF-8") ?? ()
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: URL }, 200, headers, body))
+        run(args)
+    }
+}
+
+test "recorded answers" {
+    provide { std.sys.SystemFs } {
+        assert answer("valid", [URL, "DE", "100"])? == .Ok("valid on 2026-12-31+01:00: John Doe")
+        assert answer("not_valid", [URL, "DE", "200"])? == .Ok("not valid on 2026-12-31+01:00: ---")
+        assert answer("approx", [URL, "DE", "100", "Example"])? == .Ok("valid on 2026-12-31+01:00, name: Match.Valid, proof: WAPI0000001")
+        assert answer("approx_not_valid", [URL, "DE", "200", "Example"])? == .Ok("not valid on 2026-12-31+01:00, name: not compared, proof: WAPI0000001")
+    }
+}
+
+test "recorded faults, which come with status 200" {
+    provide { std.sys.SystemFs } {
+        assert answer("fault", [URL, "DE", "201"])? == .Err("the service refused: INVALID_INPUT")
+        assert answer("fault_missing_field", [URL, "DE", ""])? == .Err("the service refused: Invalid_input")
+        assert answer("fault_must_understand", [URL, "DE", "1"])? == .Err("the service refused: One or more mandatory SOAP header blocks not understood")
+    }
+}
+
+test "an empty body with an error status is not soap" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: URL }, 404, http.ClientHeaders.new(), []))
+        let endpoint = solomonar.Endpoint { url: URL, version: .V11 }
+        let r = try solomonar.call<CheckVat, CheckVatResponse>(endpoint, "", CheckVat { country: "DE", number: "1" })
+        assert r is .Err(.NotSoap { status: 404, content_type: "", excerpt: "" })
+    }
+}

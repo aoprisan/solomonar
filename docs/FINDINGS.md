@@ -162,17 +162,39 @@ Run on 2026-12-31 with `examples/numbers`, Caddy 2.11.9 as the TLS proxy, and a 
 
 The service's WSDL is not in the repository; `codec.blood` was written from it.
 
+## What the awkward server showed (M6)
+
+Run on 2026-12-31 with `examples/vies`, against the test version of the EU's VAT number check. It stands
+in for an endpoint this library is really meant for, so the API is not called v0.1 on its account.
+
+- **Every fault comes with status 200**, where SOAP 1.1 requires 500. `call` looks at the body before the
+  status, so nothing had to change, and there is still no quirk on `Endpoint`.
+- **It breaks its own schema**: `traderCompanyType` is `000` or `---`, which its pattern forbids. A field
+  should be as strict as the server is, not as the WSDL is, so that one is a `str`.
+- Error codes are the fault's message (`MS_UNAVAILABLE`), in more than one spelling: `INVALID_INPUT`,
+  `Invalid_input`. `Fault.message()` is what to match on.
+- An unknown operation is answered with an empty 404, and SOAP 1.2 with an empty 400. Both are `NotSoap`
+  with an empty excerpt.
+- **The API gained enumerations**: `@derive(solomonar.Scalar, solomonar.Xml)` on an enum. By hand, its
+  `matchCode` took two impls that say nothing but the values.
+- **Blood's own TLS 1.3 works against this server**, with its real certificate, and refuses a self-signed
+  one for the same name before sending the request. The calls went through a tunnel that only passes
+  bytes on, as the build machine has no direct way out.
+- Its schema accepts our requests, non-ASCII text and `&` included.
+- Not checked: a trusted certificate for another name (the servers tried hang up first). Nor, against a real
+  server, Basic, UsernameToken and a `mustUnderstand` header in a reply.
+
 ## Choices made in M7
 
-Done before M6, because M6 waits for a real endpoint. The four codecs of M5 held nothing but names and
+Done before M6. The four codecs of M5 held nothing but names and
 types, which was the condition for it.
 
-- `@derive(solomonar.Xml)` covers structs: attributes, required, optional and repeated elements. Choices,
-  open types and enumerations stay hand-written, and mix with derived ones.
+- `@derive(solomonar.Xml)` covers structs: attributes, required, optional and repeated elements. Choices
+  and open types stay hand-written, and mix with derived ones. Enumerations were added in M6.
 - XML names are taken letter for letter, from `name` or the field. There is no automatic casing, so each
   name on the wire can be searched for.
 - Refused at compile time: no namespace given, two fields with one name, a name XML does not allow, a
-  repeated attribute, enums, generic types, unknown keys.
+  repeated attribute, enums with fields, generic types, unknown keys.
 - **Blood takes only a literal in an attribute**, not a constant, so each struct repeats its namespace.
 - `Message` is still one line by hand.
 

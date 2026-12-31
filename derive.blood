@@ -10,8 +10,13 @@
 ///     }
 ///
 /// `Option<T>` may be absent, `Vec<T>` is every element of that name in a row, anything else is required.
-/// What it writes is what one would write by hand, with the same errors. A choice, an open type or an
-/// enumeration still takes a hand-written `Xml`, and the two mix freely.
+/// What it writes is what one would write by hand, with the same errors. A choice or an open type still
+/// takes a hand-written `Xml`, and the two mix freely.
+///
+/// An enumeration is an enum that derives both traits:
+///
+///     @derive(solomonar.Scalar, solomonar.Xml)
+///     pub enum Match { @solomonar.Scalar(text: "1") Valid, @solomonar.Scalar(text: "2") Invalid }
 namespace solomonar
 
 /// The keys of `@solomonar.Xml(..)`.
@@ -23,6 +28,12 @@ pub struct XmlAttrs {
     pub name: str = ""
     /// On a field: an attribute, in no namespace unless the field has `ns`.
     pub attr: bool = false
+}
+
+/// The keys of `@solomonar.Scalar(..)`.
+pub struct ScalarAttrs {
+    /// On a variant: its text in XML. Without it, the variant's own name, letter for letter.
+    pub text: str = ""
 }
 
 @derive(Copy)
@@ -52,7 +63,7 @@ priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails 
 priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
     std.meta.check_target_non_generic(s, "solomonar.Xml")?
     let .Struct { linear: false, fields } = std.meta.def_info(s, s.target).shape else {
-        fail refuse("", "`solomonar.Xml` is derived for plain structs; for an enumeration implement `Scalar`, then `Xml` with `scalar`")
+        fail refuse("", "`solomonar.Xml` is derived for plain structs and enumerations")
     }
     let header = std.meta.def_attrs(s, s.target)
     if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? {
@@ -119,13 +130,73 @@ priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]
 @budget(max_steps: 4000000)
 pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
-        let parts = plan_parts(s)?
         let b = std.meta.builder(s)
+        if std.meta.def_info(s, s.target).shape is .Enum { .. } {
+            // Only to refuse the enums that are no enumeration.
+            let _ = plan_values(s, false)?
+            if !std.meta.def_attrs(s, s.target).is_empty() { fail refuse("", "an enumeration takes no `@solomonar.Xml(..)`") }
+            let (p0, w) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+            let self_ty = std.meta.named_ty(mut b, s.target)
+            let write: std.meta.Expr = quote { Writer.scalar::<$self_ty>(mut $w, $p0)? }
+            let read: std.meta.Expr = quote { Cursor.scalar::<$self_ty>(mut $p0)? }
+            return std.meta.emit(b, [
+                std.meta.ImplFn { name: "write_xml", overflow: .Default, body: write },
+                std.meta.ImplFn { name: "read_xml", overflow: .Default, body: read },
+            ])
+        }
+        let parts = plan_parts(s)?
         let write = derive_write(mut b, parts)
         let read = derive_read(mut b, s.target, parts)
         std.meta.emit(b, [
             std.meta.ImplFn { name: "write_xml", overflow: .Default, body: write },
             std.meta.ImplFn { name: "read_xml", overflow: .Default, body: read },
+        ])
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}
+
+/// The variants with their texts, which are looked at only for `Scalar`.
+priv fn plan_values(s: std.meta.Schema, texts: bool) -> Vec<(str, str)> fails { std.meta.Refused } {
+    let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "`solomonar.Scalar` is derived for enumerations") }
+    if variants.is_empty() { fail refuse("", "an enumeration needs a value") }
+    let out: Vec<(str, str)> = []
+    for v in variants {
+        if !v.fields.is_empty() { fail refuse(v.name, "a value of an enumeration is just text, so it has no fields") }
+        let text = if texts { std.meta.attr_str(v.attrs, "text", v.name)? } else { v.name.clone() }
+        // Reading drops the white space around a value, so it could never come back.
+        if collapse(text) != text { fail refuse(v.name, "`$text` starts or ends with white space") }
+        for (other, t) in out { if t == text { fail refuse(v.name, "`$text` is already the text of `$other`") } }
+        out.push((v.name.clone(), text))
+    }
+    out
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_scalar(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let values = plan_values(s, true)?
+        if !std.meta.def_attrs(s, s.target).is_empty() { fail refuse("", "`text` belongs on a variant") }
+        let b = std.meta.builder(s)
+        let reads: Vec<std.meta.MatchArm> = []
+        let writes: Vec<std.meta.MatchArm> = []
+        for (name, text) in values {
+            let as_text = std.meta.str_pat(mut b, text)
+            let unit = std.meta.enum_unit(mut b, s.target, name)
+            reads.push(std.meta.arm(mut b, as_text, quote { std.Option.Some { value: $unit } }))
+            let as_value = std.meta.variant_bind_pat(mut b, s.target, name, "", [])
+            let literal = std.meta.str_lit(mut b, text)
+            writes.push(std.meta.arm(mut b, as_value, literal))
+        }
+        let p = std.meta.param(mut b, 0)
+        let type_name = std.meta.def_info(s, s.target).name
+        let named: std.meta.Expr = quote { $type_name }
+        let read: std.meta.Expr = quote { match collapse($p) { ..$reads, _ => std.Option.None } }
+        let write: std.meta.Expr = quote { match $p { ..$writes } }
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "xsd_name", overflow: .Default, body: named },
+            std.meta.ImplFn { name: "from_xsd", overflow: .Default, body: read },
+            std.meta.ImplFn { name: "to_xsd", overflow: .Default, body: write },
         ])
     } catch {
         std.meta.Refused { field, reason } => .Refuse { field, reason }
