@@ -1,0 +1,67 @@
+/// The client that wsdl2blood writes against the server that it writes, for the same WSDL. The two share
+/// their types, so what is checked here is how they talk and not the names in the messages.
+namespace valves
+
+priv layer Loop: http.HostLookup { fn resolve(_host: str) -> Vec<str> { ["127.0.0.1"] } }
+
+priv layer Real = {
+    std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.tasks.PoolTasks, tls.Unaudited, Loop,
+}
+
+priv const CLIENT: http.ClientReactorConfig = http.ClientReactorConfig { allow_private_ips: true, allow_http: true }
+
+@inline
+priv fn with_server(ask: str -> ())
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError } {
+    let (listener, port) = soapserver.listen(0)?
+    defer std.sys.Net.close_quiet(move listener)
+    let stop = std.sync.Atomic.new(false)
+    let ended = scope {
+        let server = fork { (try soapserver.serve(Standin {}, listener, .None, stop)).is_ok() }
+        ask("http://localhost:$port")
+        stop.store(true, .Release)
+        std.tasks.Task.join(move server)
+    }
+    assert ended is .Ok(true)
+}
+
+priv fn at(url: str, password: str = "password", kind: solomonar.PasswordKind = .Text) -> solomonar.Endpoint {
+    solomonar.Endpoint { url: url.clone(), version: .V11, auth: .UsernameToken { user: "user", password: std.Redacted.new(password.clone()), kind, lifetime: .Some(300) } }
+}
+
+priv fn turn() -> client.SetValve { client.SetValve { opening: 0.5, speed: .None, serial: 7, on_behalf_of: .None } }
+
+priv fn caller() -> client.CallerType { client.CallerType { user_name: "a", pass_word: std.Redacted.new("b"), pwd: .None, reset_password: false } }
+
+/// What the server answers to a request in SOAP 1.1 with this in its Body.
+priv fn told(body: str, ns: str = "http://schemas.xmlsoap.org/soap/envelope/", kind: str = "text/xml") -> str {
+    let memory = soapserver.Memory.new()
+    let r = soapserver.Request { path: "/x", headers: [("content-type", kind.clone()), ("soapaction", "\"urn:example:Set\"")], body: std.bytes.of_str("<e:Envelope xmlns:e=\"$ns\"><e:Body>$body</e:Body></e:Envelope>") }
+    std.text.from_utf8_lossy(soapserver.answer(Standin {}, r, std.time.Timestamp { ns: 0 }, mut memory).body)
+}
+
+test "what no operation takes" {
+    let set = "<SetValve xmlns=\"urn:example:valves\"/>"
+    assert told("<Shut xmlns=\"urn:example:valves\"/>").contains("no operation takes `Shut`")
+    assert told("$set$set").contains("one element is needed in the Body") && told("").contains("one element is needed")
+    // In the version that the operation has, not the caller's.
+    let other = told(set, "http://www.w3.org/2003/05/soap-envelope", "application/soap+xml")
+    assert other.contains("soap:VersionMismatch") && other.contains("=\"http://schemas.xmlsoap.org/soap/envelope/\"")
+}
+
+test "the written client and the written server" {
+    provide { Real, http.Client.Reactor(CLIENT) } {
+        with_server { base =>
+            assert (try client.set_valve(at("$base/any/path"), turn())) is .Ok(r) && r.opening == .Value(1.5) && r.flow == [1.5]
+            assert (try client.set_valve(at(base, "password", .Digest), turn())) is .Ok(_)
+            assert (try client.set_valve(at(base, "x"), turn())) is .Err(.Fault { fault, .. }) && fault.message() == "wrong user name or password"
+            // The operations share an element and an action: a header tells them apart.
+            let open = solomonar.Endpoint { auth: .Anonymous, ..at(base) }
+            assert (try client.old_set_valve(open, caller(), turn())) is .Ok(_)
+            assert (try client.set_valve(open, turn())) is .Err(.Fault { fault, .. }) && fault.message() == "one Security header is needed, not 0"
+            assert (try client.set_valve(at("$base/a/cut"), turn())) is .Err(.BadReply { .. })
+            // A server of 1.1 answers 1.2 in what it knows.
+            assert (try client.set_valve(solomonar.Endpoint { version: .V12, ..at(base) }, turn())) is .Err(.Fault { fault, .. }) && fault.kind() is .VersionMismatch
+        }?
+    }
+}

@@ -5,6 +5,10 @@ namespace wsdl2blood
 
 priv const XSD: str = "http://www.w3.org/2001/XMLSchema"
 
+/// How .NET's services describe a GUID.
+priv const GUID: str = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
+priv const A_GUID: str = "\"00000000-0000-0000-0000-000000000001\""
+
 /// Why there is no code, ready to print.
 @derive(Eq, Show)
 pub struct Refused { pub why: str }
@@ -23,11 +27,19 @@ priv struct Gen {
     priv globals: Vec<Global>
     priv named: Vec<Named>
     priv out: str
+    /// The structs being written, outermost first.
+    priv inside: Vec<str>
+    /// How to make the structs, for the replies of a server.
+    priv samples: Vec<Sample>
 }
+
+/// The code of a struct's fields with a value in each, and the structs that these ask for.
+/// `endless` is for one that needs a struct around it, and so can only be made where that one leaves it out.
+priv struct Sample { priv owner: str, priv code: str, priv uses: Vec<str>, priv endless: bool }
 
 /// A declaration that has a Blood name, by a key of its own. `traits` is a guess until it is written,
 /// for a type that contains itself.
-priv struct Named { priv key: str, priv name: str, priv traits: Traits }
+priv struct Named { priv key: str, priv name: str, priv traits: Traits, priv sample: str }
 
 /// What a type can derive besides `Show`. A `std.Redacted` cannot even be compared.
 @derive(Copy, Eq)
@@ -36,8 +48,23 @@ priv enum Traits { CopyAndEq, OnlyEq, Neither }
 /// What a type with both inside it can derive.
 priv fn both(a: Traits, b: Traits) -> Traits { if a is .Neither || b is .Neither { .Neither } else if a is .OnlyEq { a } else { b } }
 
-/// A Blood type, what it can derive, and what the schema asks for that it does not check.
-priv struct BloodType { priv name: str, priv traits: Traits, priv unchecked: str }
+/// A Blood type, what it can derive, and what the schema asks for that it does not check. `sample` is a
+/// value of it as code, or "" for a text, whose length `least` and `most` bound.
+priv struct BloodType {
+    priv name: str
+    priv traits: Traits
+    priv unchecked: str
+    priv sample: str
+    priv least: u64 = 0
+    priv most: u64 = std.u64.MAX
+}
+
+/// A struct that has been written.
+priv fn struct_type(name: str, traits: Traits) -> BloodType { BloodType { name: name.clone(), traits, unchecked: "", sample: sample_call(name) } }
+
+/// Stands for a call of a struct's `sample` until it is known which of them can fail. No text of a schema gets
+/// into the code with this character in it.
+priv fn sample_call(name: str) -> str { "\u{1}$name\u{1}" }
 
 priv fn open(f: solomonar.Fragment) -> solomonar.Element fails { Refused } { f.open() catch { e => fail Refused { why: "$e" } } }
 
@@ -114,13 +141,13 @@ priv fn add_schema(mut g: Gen, f: solomonar.Fragment) fails { Refused } {
 
 /// Takes a free name for the declaration `key`, or gives its type if it has one already.
 priv fn claim(mut g: Gen, key: str, wanted: str, at: str) -> Result<str, BloodType> fails { Refused } {
-    for x in g.named { if x.key == key { return .Err(BloodType { name: x.name.clone(), traits: x.traits, unchecked: "" }) } }
+    for x in g.named { if x.key == key { return .Err(BloodType { name: x.name.clone(), traits: x.traits, unchecked: "", sample: x.sample.clone() }) } }
     // An element and its type often share a name.
     for name in [wanted.clone(), "${wanted}Type"] {
         let taken = " Option Vec Result Map Some None Ok Err Self String Substring ".contains(" $name ")
         for x in g.named { taken = taken || x.name == name }
         if taken { continue }
-        g.named.push(Named { key: key.clone(), name: name.clone(), traits: .OnlyEq })
+        g.named.push(Named { key: key.clone(), name: name.clone(), traits: .OnlyEq, sample: "" })
         return .Ok(name.clone())
     }
     fail Refused { why: "$at: the name `$wanted` is taken" }
@@ -152,20 +179,34 @@ priv fn scalar(local: str) -> Option<str> {
     }
 }
 
+/// A value of a type that `scalar` gives, as code.
+priv fn sample_of(ty: str) -> str {
+    match ty {
+        "str" => ""
+        "bool" => "true"
+        "f64" | "f32" => "1.5"
+        "decimal.Decimal" => "soapserver.value(\"1.5\")?"
+        "solomonar.Date" => "soapserver.value(\"2026-12-31\")?"
+        "solomonar.DateTime" => "soapserver.value(\"2026-12-31T10:00:00Z\")?"
+        "solomonar.Base64" => "soapserver.value(\"AAEC\")?"
+        _ => "1"
+    }
+}
+
 /// The type called `name`, written out if it is the schema's own.
 priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
     if name.uri == XSD {
         let known = scalar(name.local) ?? { fail Refused { why: "$at: xs:${name.local} is not supported" } }
-        return BloodType { traits: if known == "str" || known == "solomonar.Base64" { .OnlyEq } else { .CopyAndEq }, name: known, unchecked: "" }
+        return BloodType { traits: if known == "str" || known == "solomonar.Base64" { .OnlyEq } else { .CopyAndEq }, sample: sample_of(known), name: known, unchecked: "" }
     }
     let key = "type ${name.uri} ${name.local}"
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
     let t = find(g, "complexType", name, at)?
     match claim(mut g, key, pascal(name.local)?, at)? {
-        .Err(done) => BloodType { name: done.name.clone(), traits: done.traits, unchecked: "" }
+        .Err(done) => struct_type(done.name, done.traits)
         .Ok(fresh) => {
             let traits = write_struct(mut g, t.xml, t.inner, fresh, name.local)?
-            BloodType { name: fresh.clone(), traits, unchecked: "" }
+            struct_type(fresh, traits)
         }
     }
 }
@@ -181,16 +222,31 @@ priv fn simple_type(mut g: Gen, f: solomonar.Fragment, key: str, wanted: str, at
     let base = named_type(mut g, resolve(inside[0], base_text, at)?, at)?
     let values: Vec<solomonar.Element> = []
     let unchecked = base.unchecked.clone()
+    let (sample, least, most) = (base.sample.clone(), base.least, base.most)
     for facet in parts(r, at)? {
         if facet.name.local == "enumeration" {
             values.push(open(facet)?)
         } else {
+            let limit = open(facet)?.attr("", "value") ?? ""
+            let count = solomonar.Scalar.from_xsd<u64>(limit)
+            match facet.name.local {
+                "length" => {
+                    least = count ?? least
+                    most = count ?? most
+                }
+                "minLength" => least = count ?? least
+                "maxLength" => most = count ?? most
+                // The other patterns are left to a person.
+                "pattern" => if limit == GUID { sample = A_GUID }
+                "minInclusive" => sample = "soapserver.value(${quoted(limit)?})?"
+                _ => {}
+            }
             unchecked = if unchecked == "" { facet.name.local.clone() } else { "$unchecked, ${facet.name.local}" }
         }
     }
-    if values.is_empty() { return BloodType { name: base.name.clone(), traits: base.traits, unchecked } }
+    if values.is_empty() { return BloodType { name: base.name.clone(), traits: base.traits, unchecked, sample, least, most } }
     if base.name != "str" { fail Refused { why: "$at: `$wanted` lists values of ${base.name}, only strings are supported" } }
-    let fresh = match claim(mut g, key, pascal(wanted)?, at)? { .Err(done) => return BloodType { name: done.name.clone(), traits: done.traits, unchecked }, .Ok(n) => n.clone() }
+    let fresh = match claim(mut g, key, pascal(wanted)?, at)? { .Err(done) => return BloodType { name: done.name.clone(), traits: done.traits, unchecked, sample: done.sample.clone() }, .Ok(n) => n.clone() }
     let body = ""
     let taken: Vec<str> = []
     for v in values {
@@ -203,8 +259,10 @@ priv fn simple_type(mut g: Gen, f: solomonar.Fragment, key: str, wanted: str, at
         body.push("    @solomonar.Scalar(text: ${quoted(text)?}) $variant\n")
     }
     g.out.push("\n@derive(Copy, Eq, Show, solomonar.Scalar, solomonar.Xml)\npub enum $fresh {\n$body}\n")
+    let sample = ".${taken[0]}"
+    for i in 0..g.named.len() { if g.named[i].name == fresh { g.named[i].sample = sample.clone() } }
     set_traits(mut g, fresh, .CopyAndEq)
-    BloodType { name: fresh, traits: .CopyAndEq, unchecked }
+    BloodType { name: fresh, traits: .CopyAndEq, unchecked, sample }
 }
 
 /// The first `xs:documentation` of a declaration.
@@ -222,6 +280,8 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let fields = ""
     let taken: Vec<str> = []
     let traits: Traits = .CopyAndEq
+    let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
+    g.inside.push(name.clone())
     let e = open(f)?
     only(e, "name final block", at)?
     for s in parts(e, at)? {
@@ -230,13 +290,15 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
         only(seq, "", at)?
         for p in parts(seq, at)? {
             if p.name.local != "element" { fail Refused { why: "$at: `${p.name.local}` is not supported" } }
-            let (field, code, own) = write_field(mut g, p, ns, name, at)?
+            let (field, code, own) = write_field(mut g, p, ns, name, at, mut sample)?
             if taken.contains(field) { fail Refused { why: "$at: two elements would be called `$field`" } }
             taken.push(field)
             fields.push(code)
             traits = both(traits, own)
         }
     }
+    g.inside.truncate(g.inside.len() - 1)
+    g.samples.push(sample)
     set_traits(mut g, name, traits)
     let derived = match traits { .CopyAndEq => "Copy, Eq, ", .OnlyEq => "Eq, ", .Neither => "" }
     let body = if fields == "" { "{}" } else { "{\n$fields}" }
@@ -245,7 +307,7 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
 }
 
 /// A field's name, its lines of code, and what it can derive.
-priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, inside: str) -> (str, str, Traits) fails { Refused } {
+priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, inside: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
     let e = open(f)?
     let local = e.attr("", "name") ?? { fail Refused { why: "$inside: an element without a name of its own (`ref`) is not supported" } }
     let at = "$inside/$local"
@@ -253,13 +315,23 @@ priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, insi
     let kind = type_of(mut g, f, e, ns, "$owner ${pascal(local)?}", at)?
     let ty = kind.name.clone()
     let traits = kind.traits
+    let value = if ty == "str" && kind.sample == "" { quoted(sample_text(local, kind.least, kind.most))? } else { kind.sample.clone() }
+    // A type inside itself has to end somewhere, and it can only where it may be missing.
+    let again = g.inside.contains(ty)
+    for s in g.samples { if s.owner == ty && s.endless { again = true } }
+    let missing = false
     if ty == "str" && is_secret(local)? {
+        value = "std.Redacted.new($value)"
         ty = "std.Redacted<str>"
         traits = .Neither
     }
     if e.attr("", "nillable") is .Some(n) {
         let nillable = solomonar.Scalar.from_xsd<bool>(n) ?? { fail Refused { why: "$at: nillable=\"$n\" is not a boolean" } }
-        if nillable { ty = "solomonar.Nillable<$ty>" }
+        if nillable {
+            ty = "solomonar.Nillable<$ty>"
+            value = if again { ".Nil" } else { ".Value($value)" }
+            missing = true
+        }
     }
     let unchecked = kind.unchecked.clone()
     let least = e.attr("", "minOccurs") ?? "1"
@@ -269,15 +341,28 @@ priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, insi
     }
     if most != "1" {
         ty = "Vec<$ty>"
+        value = if again && least == "0" { "[]" } else { "[$value]" }
         traits = both(traits, .OnlyEq)
         if most != "unbounded" { let _ = solomonar.Scalar.from_xsd<u32>(most) ?? { fail Refused { why: "$at: maxOccurs=\"$most\" is not a number" } } }
         if least == "1" || most != "unbounded" { unchecked = "${if unchecked == "" { "" } else { "$unchecked, " }}$least to $most times" }
     } else if least == "0" {
         ty = "Option<$ty>"
+        value = if again { ".None" } else { ".Some($value)" }
     }
+    if again && !missing && least == "1" { sample.endless = true }
+    if value.contains(kind.sample) && kind.sample == sample_call(kind.name) { sample.uses.push(kind.name.clone()) }
     let field = snake(local)?
+    let doubt = if kind.unchecked.contains("pattern") && kind.sample != A_GUID { " // Has to fit a pattern of the schema." } else { "" }
+    sample.code.push("        $field: $value,$doubt\n")
     let note = if unchecked == "" { "" } else { "    /// Not checked: ${one_line(unchecked)}.\n" }
     (field, "$note    @solomonar.Xml(name: ${quoted(local)?}) pub $field: $ty\n", traits)
+}
+
+/// A text for the element `local`, of a length that is allowed.
+priv fn sample_text(local: str, least: u64, most: u64) -> str {
+    let out = if local.len() > most { local[..most].clone() } else { local.clone() }
+    if least > out.len() && least <= 100_000 { out.push("x".repeat(least - out.len())) }
+    out
 }
 
 /// The type of an element, named or written in place. `wanted` is what to call one written in place.
@@ -292,10 +377,10 @@ priv fn type_of(mut g: Gen, f: solomonar.Fragment, e: solomonar.Element, ns: str
     match inline[0].name.local {
         "simpleType" => simple_type(mut g, inline[0], key, wanted, at)?
         "complexType" => match claim(mut g, key, pascal(wanted)?, at)? {
-            .Err(done) => BloodType { name: done.name.clone(), traits: done.traits, unchecked: "" }
+            .Err(done) => struct_type(done.name, done.traits)
             .Ok(fresh) => {
                 let traits = write_struct(mut g, inline[0], ns, fresh, at)?
-                BloodType { name: fresh.clone(), traits, unchecked: "" }
+                struct_type(fresh, traits)
             }
         }
         other => fail Refused { why: "$at: `$other` is not supported" }

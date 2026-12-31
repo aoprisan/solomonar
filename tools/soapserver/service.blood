@@ -1,5 +1,5 @@
-/// What the server answers, without any I/O. The path of a request says how the caller has to log in and
-/// how the server behaves: `/token/ok`, `/open/cut`.
+/// What the server answers, without any I/O. If the last step of a path is one of `BEHAVIOURS`, the server
+/// behaves like that.
 namespace soapserver
 
 pub struct Request {
@@ -28,23 +28,72 @@ pub enum Trouble {
     HangUp
 }
 
-pub const ACTION: str = "urn:example:Read"
-
-pub const LOGINS: [str; 4] = ["open", "basic", "token", "header"]
 pub const BEHAVIOURS: [str; 13] = ["ok", "fault", "html", "error-status", "other-version", "unknown-header", "signed", "malformed", "latin1", "slow", "cut", "hang-up", "big"]
+
+/// What the server stands in for.
+pub trait Service {
+    /// What is offered at `path`; nothing is a 404.
+    fn operations(s: Self, path: str) -> Vec<Operation>
+    /// The reply to `body` as one element. `header` is the one that the operation asks for.
+    fn reply(s: Self, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { Refusal }
+}
+
+pub struct Operation {
+    pub name: str
+    pub action: str
+    pub versions: Vec<solomonar.SoapVersion>
+    pub request: solomonar.Name
+    pub login: Login = .Open
+    /// A header block of the service's own.
+    pub header: Option<solomonar.Name> = .None
+}
+
+/// The passwords are made up, and shown wherever they turn up.
+pub enum Login {
+    Open
+    Basic { user: str, password: str }
+    /// A UsernameToken, as text or digest, with a Timestamp.
+    Token { user: str, password: str }
+}
+
+/// Why a service gives a fault: something is wrong with the request, or with the service.
+@derive(Eq, Show)
+pub enum Refusal {
+    Sender { why: str }
+    Receiver { why: str }
+}
+
+/// A request or header as its type.
+pub fn read<T: solomonar.Xml + solomonar.Message>(f: solomonar.Fragment) -> T fails { Refusal } {
+    solomonar.decode<T>(f) catch { e => fail .Sender { why: "$e" } }
+}
+
+/// The header that an operation asks for. The server has looked that it is there.
+pub fn read_header<T: solomonar.Xml + solomonar.Message>(f: Option<solomonar.Fragment>) -> T fails { Refusal } {
+    read<T>(f ?? { fail .Sender { why: "no ${solomonar.Message.element<T>().local} header" } })?
+}
+
+/// A reply as XML, or the refusal that stands in its place.
+pub fn write<T: solomonar.Xml + solomonar.Message>(move reply: Result<T, Refusal>) -> str fails { Refusal } {
+    let x = match move reply { .Ok(x) => x, .Err(why) => fail why }
+    let w = solomonar.Writer.new()
+    solomonar.encode<T>(x, mut w) catch { e => fail .Receiver { why: "the reply cannot be written: $e" } }
+    std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w))
+}
+
+/// A value from its text in XML, for replies written by hand.
+pub fn value<T: solomonar.Scalar>(text: str) -> T fails { Refusal } {
+    solomonar.Scalar.from_xsd<T>(text) ?? { fail .Receiver { why: "`$text` in the reply is not of its type" } }
+}
 
 pub fn Request.header(r: Request, name: str) -> str {
     for (n, v) in r.headers { if n == name { return v.clone() } }
     ""
 }
 
-pub fn answer(r: Request, now: std.time.Timestamp, mut memory: Memory) -> Reply {
-    let steps = std.text.split(r.path, "/")
-    if steps.len() != 3 || steps[0] != "" || !LOGINS[..].any({ l => l == steps[1] }) || !BEHAVIOURS[..].any({ b => b == steps[2] }) {
-        return plain(404, "the path is /LOGIN/BEHAVIOUR\n")
-    }
-    let (login, behaviour) = (steps[1].clone(), steps[2].clone())
-    if login == "basic" { check_basic(r.header("authorization")) catch { Denied { why, .. } => return plain(401, "$why\n") } }
+pub fn answer<S: Service>(s: S, r: Request, now: std.time.Timestamp, mut memory: Memory) -> Reply {
+    let offered = s.operations(r.path)
+    if offered.is_empty() { return plain(404, "nothing is at this path\n") }
     let e = solomonar.read_envelope(r.body) catch { e => return plain(400, "not a SOAP message: $e\n") }
     let v = e.version
     // What HTTP says has to agree with the envelope.
@@ -53,58 +102,73 @@ pub fn answer(r: Request, now: std.time.Timestamp, mut memory: Memory) -> Reply 
         .V12 => ("application/soap+xml", "\"${parameter(r.header("content-type"), "action")}\"")
     }
     if parameter(r.header("content-type"), "") != kind { return plain(415, "the content type is not $kind\n") }
-    if action != "\"$ACTION\"" { return fault(v, .Client, "unknown action") }
-    let known: Vec<solomonar.Name> = match login {
-        "token" => [solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" }]
-        "header" => [solomonar.Name { uri: METERS_NS, local: "Login" }]
-        _ => []
-    }
-    if !e.not_understood(known).is_empty() { return fault(v, .MustUnderstand, "a header is not understood") }
-    if login == "token" { check_token(e, now, mut memory) catch { Denied { code, why } => return fault(v, .Security { code: code.clone() }, why) } }
-    if login == "header" { check_header(e) catch { Denied { why, .. } => return fault(v, .Client, why) } }
     let items = match e.body { .Content { items } => items.clone(), .Fault { .. } => return fault(v, .Client, "a fault is no request") }
     if items.len() != 1 { return fault(v, .Client, "one element is needed in the Body") }
-    let ask = read_ask(items[0]) ?? { return fault(v, .Client, "not a ReadMeter") }
-    behave(behaviour, login == "token", v, ask, now)
+    let named = [o.clone() for o in offered if o.request == items[0].name]
+    if named.is_empty() { return fault(v, .Client, "no operation takes `${items[0].name.local}`") }
+    let spoken = [o.clone() for o in named if o.versions.contains(v)]
+    // In the version that the operation knows, which the caller may not.
+    if spoken.is_empty() { return fault(named[0].versions[0], .VersionMismatch, "the other SOAP version is needed") }
+    let fits = [o.clone() for o in spoken if "\"${o.action}\"" == action]
+    if fits.is_empty() { return fault(v, .Client, "unknown action") }
+    let o = choose(fits, e)
+    if o.login is .Basic { user, password } { check_basic(r.header("authorization"), user, password) catch { Denied { why, .. } => return plain(401, "$why\n") } }
+    let known: Vec<solomonar.Name> = []
+    if o.header is .Some(name) { known.push(name.clone()) }
+    if o.login is .Token { .. } { known.push(solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" }) }
+    if !e.not_understood(known).is_empty() { return fault(v, .MustUnderstand, "a header is not understood") }
+    if o.login is .Token { user, password } { check_token(e, user, password, now, mut memory) catch { Denied { code, why } => return fault(v, .Security { code: code.clone() }, why) } }
+    let header: Option<solomonar.Fragment> = .None
+    if o.header is .Some(name) {
+        header = block(e, name)
+        if header is .None { return fault(v, .Client, "no ${name.local} header") }
+    }
+    let body = s.reply(o.name, header, items[0]) catch {
+        Refusal.Sender { why } => return fault(v, .Client, why)
+        Refusal.Receiver { why } => return fault(v, .Server, why)
+    }
+    let steps = std.text.split(r.path, "/")
+    behave(steps[steps.len() - 1], o, v, body, now)
 }
 
-/// The request, read by hand: the code that wsdl2blood writes is the other side of the tests.
-@derive(Eq, Show)
-priv struct Ask { priv serial: str, priv since: Option<solomonar.DateTime> }
-
-priv fn read_ask(f: solomonar.Fragment) -> Option<Ask> {
-    let e = (try f.open()).ok() ?? { return .None }
-    let n = e.children.len()
-    if !e.name.is_named(METERS_NS, "ReadMeter") || n < 1 || n > 2 || !e.children[0].name.is_named(METERS_NS, "Serial") { return .None }
-    let serial = (try e.children[0].open()).ok() ?? { return .None }
-    if n == 1 { return .Some(Ask { serial: serial.text, since: .None }) }
-    if !e.children[1].name.is_named(METERS_NS, "Since") { return .None }
-    let since = (try e.children[1].open()).ok() ?? { return .None }
-    let at = solomonar.Scalar.from_xsd<solomonar.DateTime>(since.text) ?? { return .None }
-    .Some(Ask { serial: serial.text, since: .Some(at) })
+/// Operations can share an element and an action, and differ in their header or login. The first one whose
+/// needs the message meets is meant, or else the first.
+priv fn choose(fits: [Operation], e: solomonar.Envelope) -> Operation {
+    let secured = block(e, solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" }) is .Some(_)
+    for o in fits {
+        let has = if o.header is .Some(name) { block(e, name) is .Some(_) } else { true }
+        if has && secured == (o.login is .Token { .. }) { return o.clone() }
+    }
+    fits[0].clone()
 }
 
-priv fn behave(behaviour: str, stamped: bool, v: solomonar.SoapVersion, reading: Ask, now: std.time.Timestamp) -> Reply {
-    let ok = soap(v, 200, envelope(v, header_of(stamped, now), reading))
+priv fn block(e: solomonar.Envelope, name: solomonar.Name) -> Option<solomonar.Fragment> {
+    for h in e.headers { if h.block.name == name { return .Some(h.block.clone()) } }
+    .None
+}
+
+/// The reply, spoiled as the last step of the path says.
+priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, body: str, now: std.time.Timestamp) -> Reply {
+    let ok = soap(v, 200, envelope(v, header_of(o.login is .Token { .. }, now), body))
     match behaviour {
-        "fault" => fault(v, .Server, "no such meter: ${reading.serial}")
+        "fault" => fault(v, .Server, "asked to fail: <${o.name}>")
         "html" => Reply { status: 503, content_type: "text/html", body: std.bytes.of_str("<!DOCTYPE html><html><body>Down for repairs</body></html>") }
         "error-status" => Reply { status: 500, ..ok }
         "other-version" => {
             let other: solomonar.SoapVersion = if v is .V11 { .V12 } else { .V11 }
-            soap(other, 200, envelope(other, "", reading))
+            soap(other, 200, envelope(other, "", body))
         }
-        "unknown-header" => soap(v, 200, envelope(v, "<x:Seal xmlns:x=\"urn:example:seal\" soap:mustUnderstand=\"1\"/>", reading))
-        "signed" => soap(v, 200, envelope(v, std.text.replace(header_of(true, now), "</w:Security>", "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/></w:Security>"), reading))
-        "malformed" => soap(v, 200, std.text.replace(envelope(v, "", reading), "</Reading>", ""))
+        "unknown-header" => soap(v, 200, envelope(v, "<x:Seal xmlns:x=\"urn:example:seal\" soap:mustUnderstand=\"1\"/>", body))
+        "signed" => soap(v, 200, envelope(v, std.text.replace(header_of(true, now), "</w:Security>", "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/></w:Security>"), body))
+        "malformed" => soap(v, 200, std.text.replace(envelope(v, "", body), "</soap:Body>", ""))
         "latin1" => {
-            let page = std.bytes.of_str(std.text.replace(envelope(v, "", reading), "utf-8", "iso-8859-1"))
+            let page = std.bytes.of_str(std.text.replace(envelope(v, "", body), "encoding=\"utf-8\"", "encoding=\"iso-8859-1\""))
             Reply { content_type: "${kind_of(v)}; charset=iso-8859-1", body: page, ..ok }
         }
         "slow" => Reply { trouble: .Slow { millis: 1500 }, ..ok }
         "cut" => Reply { trouble: .Cut, ..ok }
         "hang-up" => Reply { trouble: .HangUp, ..ok }
-        "big" => soap(v, 200, envelope(v, "", Ask { serial: "x".repeat(3_000_000), ..reading }))
+        "big" => soap(v, 200, envelope(v, "<x:Padding xmlns:x=\"urn:example:padding\">${"x".repeat(3_000_000)}</x:Padding>", body))
         _ => ok
     }
 }
@@ -118,20 +182,20 @@ priv fn header_of(stamped: bool, now: std.time.Timestamp) -> str {
 priv fn utc(s: i64) -> str { solomonar.Scalar.to_xsd(solomonar.DateTime.from_timestamp(std.time.Timestamp { ns: s * 1_000_000_000 })) ?? "" }
 
 /// Written as text, so that a reply does not come from the code that is to read it.
-priv fn envelope(v: solomonar.SoapVersion, header: str, r: Ask) -> str {
-    let since = if r.since is .Some(at) { "<Since>$at</Since>" } else { "" }
-    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"${v.uri()}\">\n  <soap:Header>$header</soap:Header>\n  <soap:Body>\n    <Reading xmlns=\"urn:example:meters\">\n      <Serial>${escaped(r.serial)}</Serial>$since\n      <Value>1234.50</Value><Flow>0.25</Flow>\n    </Reading>\n  </soap:Body>\n</soap:Envelope>\n"
+priv fn envelope(v: solomonar.SoapVersion, header: str, body: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"${v.uri()}\">\n  <soap:Header>$header</soap:Header>\n  <soap:Body>$body</soap:Body>\n</soap:Envelope>\n"
 }
 
-priv fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;") }
+/// Text for a reply written by hand.
+pub fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;") }
 
-priv enum Blame { Client, Server, MustUnderstand, Security { code: str } }
+priv enum Blame { Client, Server, MustUnderstand, VersionMismatch, Security { code: str } }
 
 priv fn fault(v: solomonar.SoapVersion, blame: Blame, why: str) -> Reply {
     let w = "xmlns:w=\"${solomonar.WSSE_NS}\""
     let body = match v {
         .V11 => {
-            let code = match blame { .Client => "soap:Client", .Server => "soap:Server", .MustUnderstand => "soap:MustUnderstand", .Security { code } => "w:$code" }
+            let code = match blame { .Client => "soap:Client", .Server => "soap:Server", .MustUnderstand => "soap:MustUnderstand", .VersionMismatch => "soap:VersionMismatch", .Security { code } => "w:$code" }
             "<faultcode $w>$code</faultcode><faultstring>${escaped(why)}</faultstring>"
         }
         .V12 => {
@@ -139,13 +203,14 @@ priv fn fault(v: solomonar.SoapVersion, blame: Blame, why: str) -> Reply {
                 .Client => ("Sender", "")
                 .Server => ("Receiver", "")
                 .MustUnderstand => ("MustUnderstand", "")
+                .VersionMismatch => ("VersionMismatch", "")
                 .Security { code } => ("Sender", "<soap:Subcode><soap:Value $w>w:$code</soap:Value></soap:Subcode>")
             }
             "<soap:Code><soap:Value>soap:$code</soap:Value>$more</soap:Code><soap:Reason><soap:Text xml:lang=\"en\">${escaped(why)}</soap:Text></soap:Reason>"
         }
     }
     // SOAP 1.1 has one status for every fault.
-    let status: u16 = if v is .V12 && !(blame is .Server || blame is .MustUnderstand) { 400 } else { 500 }
+    let status: u16 = if v is .V12 && !(blame is .Server || blame is .MustUnderstand || blame is .VersionMismatch) { 400 } else { 500 }
     soap(v, status, "<soap:Envelope xmlns:soap=\"${v.uri()}\"><soap:Body><soap:Fault>$body</soap:Fault></soap:Body></soap:Envelope>")
 }
 

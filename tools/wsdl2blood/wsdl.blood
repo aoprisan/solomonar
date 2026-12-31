@@ -24,9 +24,16 @@ priv struct Operation {
     priv header: Option<(solomonar.Name, str)>
 }
 
+/// Which end of the calls to write.
+@derive(Copy, Eq, Show)
+pub enum Side { Client, Server }
+
+/// The parts of a server's code that have a line or more for each operation.
+priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv login: bool, priv roots: Vec<str> }
+
 /// The Blood source for `wsdl` and the schema files it needs, in the namespace `namespace_name`. `wanted` names the operations to write;
 /// none means all.
-pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [str]) -> str fails { Refused } {
+pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [str], side: Side = .Client) -> str fails { Refused } {
     for w in std.text.split(namespace_name, ".") {
         if w == "" || (snake(w)?) != w { fail Refused { why: "`$namespace_name` is not a namespace" } }
     }
@@ -34,7 +41,9 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
     let root = open(whole(wsdl)?)?
     if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
     let target = root.attr("", "targetNamespace") ?? ""
-    let g = Gen { globals: [], named: [], out: "" }
+    let g = Gen { globals: [], named: [], out: "", inside: [], samples: [] }
+    let server = ServerCode { table: "", arms: "", replies: "", login: false, roots: [] }
+    if side is .Server { g.named.push(Named { key: "", name: "Standin", traits: .CopyAndEq, sample: "" }) }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
     for s in schemas {
         let f = whole(s)?
@@ -64,9 +73,16 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         let name = snake(o.name)?
         if taken.contains(name) { fail Refused { why: "two operations would be called `$name`" } }
         taken.push(name)
-        calls.push(write_call(mut g, root, target, o)?)
+        let types = operation_types(mut g, root, target, o)?
+        match side {
+            .Client => calls.push(write_call(o, types)?)
+            .Server => add_operation(mut server, o, types)?
+        }
     }
-    "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
+    match side {
+        .Client => "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
+        .Server => write_server(g, server, namespace_name)
+    }
 }
 
 /// A file as one element.
@@ -182,8 +198,10 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment, logins: [str
     }
 }
 
-/// A call, with the types it needs added to `g`.
-priv fn write_call(mut g: Gen, root: solomonar.Element, target: str, o: Operation) -> str fails { Refused } {
+/// The names of an operation's types, now in `g`.
+priv struct OperationTypes { priv request: str, priv reply: str, priv header: Option<str> }
+
+priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Operation) -> OperationTypes fails { Refused } {
     let at = "operation `${o.name}`"
     let port_type = named_child(root, target, "portType", o.port_type, at)?
     for f in children(open(port_type)?, "operation") {
@@ -191,20 +209,24 @@ priv fn write_call(mut g: Gen, root: solomonar.Element, target: str, o: Operatio
         if e.attr("", "name") != .Some(o.name.clone()) { continue }
         let request = message_type(mut g, root, target, e, "input", at)?
         let reply = message_type(mut g, root, target, e, "output", at)?
-        let doc = "/// `${one_line(o.name)}`, SOAP ${o.versions}.\n"
-        if o.login {
-            doc.push("/// The service asks for HTTPS and a login: set `auth` to a `.UsernameToken` with `kind: .Text` and a\n/// `lifetime`.\n")
-        }
-        let action = quoted(o.action)?
-        let (parameter, call) = if o.header is .Some((name, part)) {
-            let head = header_type(mut g, root, target, name, part, at)?
-            ("header: $head, ", "call_with_header<$head, $request, $reply>(endpoint, $action, header, request)")
-        } else {
-            ("", "call<$request, $reply>(endpoint, $action, request)")
-        }
-        return "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: $request) -> $reply\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
+        let header: Option<str> = if o.header is .Some((name, part)) { .Some(header_type(mut g, root, target, name, part, at)?) } else { .None }
+        return OperationTypes { request, reply, header }
     }
     fail Refused { why: "$at: its port type does not have it" }
+}
+
+priv fn write_call(o: Operation, t: OperationTypes) -> str fails { Refused } {
+    let doc = "/// `${one_line(o.name)}`, SOAP ${o.versions}.\n"
+    if o.login {
+        doc.push("/// The service asks for HTTPS and a login: set `auth` to a `.UsernameToken` with `kind: .Text` and a\n/// `lifetime`.\n")
+    }
+    let action = quoted(o.action)?
+    let (parameter, call) = if t.header is .Some(head) {
+        ("header: $head, ", "call_with_header<$head, ${t.request}, ${t.reply}>(endpoint, $action, header, request)")
+    } else {
+        ("", "call<${t.request}, ${t.reply}>(endpoint, $action, request)")
+    }
+    "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: ${t.request}) -> ${t.reply}\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
 }
 
 priv fn named_child(root: solomonar.Element, target: str, kind: str, name: solomonar.Name, at: str) -> solomonar.Fragment fails { Refused } {

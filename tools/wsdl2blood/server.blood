@@ -1,0 +1,92 @@
+/// The other end of the calls: a program on `soapserver` that answers each operation with a sample.
+namespace wsdl2blood
+
+priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails { Refused } {
+    let name = quoted(o.name)?
+    let versions = match o.versions { "1.1" => ".V11", "1.2" => ".V12", _ => ".V11, .V12" }
+    let more = ""
+    if o.login { more.push(", login: login()") }
+    if t.header is .Some(head) { more.push(", header: .Some(solomonar.Message.element<$head>())") }
+    c.table.push("            soapserver.Operation { name: $name, action: ${quoted(o.action)?}, versions: [$versions], request: solomonar.Message.element<${t.request}>()$more },\n")
+    let on = "on_${snake(o.name)?}"
+    let (parameter, argument) = if t.header is .Some(head) { ("_header: $head, ", "soapserver.read_header<$head>(header)?, ") } else { ("", "") }
+    c.arms.push("            $name => soapserver.write($on(${argument}soapserver.read<${t.request}>(body)?))?\n")
+    c.replies.push("\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\npriv fn $on(${parameter}_request: ${t.request}) -> Result<${t.reply}, soapserver.Refusal> { ${sample_call(t.reply)} }\n")
+    c.login = c.login || o.login
+    c.roots.push(t.reply.clone())
+}
+
+priv fn write_server(g: Gen, c: ServerCode, namespace_name: str) -> str {
+    let login = if c.login { "\n/// What a caller has to log in with. Made up: change it, but not to a password in use anywhere.\npriv fn login() -> soapserver.Login { .Token { user: \"user\", password: \"password\" } }\n" } else { "" }
+    let failing = failing(g)
+    let replies = c.replies.clone()
+    for r in c.roots { replies = std.text.replace(replies, sample_call(r), if failing.contains(r) { "try $r.sample()" } else { ".Ok($r.sample())" }) }
+    "/// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
+/// else. To refuse a request, answer `.Err(.Sender { why: \"..\" })`.
+///
+/// Usage: PORT [CERTIFICATE KEY]
+namespace $namespace_name
+$login$replies
+@derive(Copy)
+pub struct Standin {}
+
+impl soapserver.Service for Standin {
+    fn operations(_: Standin, _: str) -> Vec<soapserver.Operation> {
+        [
+${c.table}        ]
+    }
+
+    fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        match operation {
+${c.arms}            _ => fail .Receiver { why: \"no such operation\" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
+        std.sys.Stdio.eprintln(soapserver.run(Standin {}, std.os.args()))
+        1
+    }
+}
+${write_samples(g, c.roots, failing)}${g.out}"
+}
+
+/// The structs whose samples can fail: those with a value read from text, at any depth.
+priv fn failing(g: Gen) -> Vec<str> {
+    let out: Vec<str> = []
+    let before: u64 = 1
+    while out.len() != before {
+        before = out.len()
+        for s in g.samples {
+            if out.contains(s.owner) { continue }
+            let own = s.code.contains(")?")
+            for u in s.uses { own = own || out.contains(u) }
+            if own { out.push(s.owner.clone()) }
+        }
+    }
+    out
+}
+
+/// The `sample` functions of the types that replies are made of.
+priv fn write_samples(g: Gen, roots: [str], failing: Vec<str>) -> str {
+    let out = ""
+    let needed: Vec<str> = []
+    for r in roots { if !needed.contains(r) { needed.push(r.clone()) } }
+    // Grows while it is gone through.
+    let next: u64 = 0
+    while next < needed.len() {
+        let name = needed[next].clone()
+        next += 1
+        for s in g.samples {
+            if s.owner != name { continue }
+            let code = s.code.clone()
+            for u in s.uses { code = std.text.replace(code, sample_call(u), if failing.contains(u) { "$u.sample()?" } else { "$u.sample()" }) }
+            let body = if code == "" { " $name {} " } else { "\n    $name {\n$code    }\n" }
+            let fails = if failing.contains(name) { " fails { soapserver.Refusal }" } else { "" }
+            out.push("\npriv fn $name.sample() -> $name$fails {$body}\n")
+            for u in s.uses { if !needed.contains(u) { needed.push(u.clone()) } }
+        }
+    }
+    out
+}

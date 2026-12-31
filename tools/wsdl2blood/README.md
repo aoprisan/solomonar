@@ -7,6 +7,8 @@ blood run wsdl2blood.main -- service.wsdl my.namespace > codec.blood
 blood run wsdl2blood.main -- service.wsdl my.namespace OneOperation Another
 ```
 
+With `--server` it writes the other end, a [stand-in](#stand-ins).
+
 It reads document/literal over SOAP 1.1 or 1.2, and of XML Schema: sequences of elements (optional,
 nillable, repeated, nested), the scalars solomonar has, enumerations, and other restrictions. A rule that
 the code cannot check, such as a pattern, becomes a `Not checked:` comment on the field.
@@ -25,3 +27,45 @@ or WS-Addressing rule. Unused parts of a schema do not matter, and naming operat
 
 - Declared faults are not turned into types. `Fault.detail` has their XML.
 - A server may not keep to its own schema. Loosen the type by hand when a reply shows it.
+
+## Stand-ins
+
+```bash
+blood run wsdl2blood.main -- --server service.wsdl my.namespace > main.blood
+```
+
+This is a program on [soapserver](../soapserver/README.md) that knows every operation and answers each with a sample
+of the right shape. [valves](../valves/main.blood) is one. Edit the `on_` functions to answer something else, or to
+refuse. Writing it anew loses these edits.
+
+- A login that the policy asks for is checked, with the made-up user `user` and password `password`. The policy's
+  HTTPS is not insisted on.
+- Samples keep to lengths, lowest values, enumerations and .NET's pattern for GUIDs. Where another pattern has to
+  fit, a comment says so.
+- It follows the WSDL, and a real service may not. It shares its types with the calls that wsdl2blood writes, so a
+  wrong name there would go unnoticed between the two.
+
+**For a WSDL that is not public**, keep everything outside this repository, so that none of it is committed by
+accident. In a folder of your own, next to a clone of solomonar, put a `workspace.blood`:
+
+```blood
+Workspace {
+    members: ["solomonar", "solomonar/tools/*", "standin"]
+    toolchain: "0.0.28"
+    grants: [Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }]
+}
+```
+
+Then make the folder `standin`:
+
+```bash
+mkdir standin && sed 's/valves/standin/g' solomonar/tools/valves/package.blood > standin/package.blood
+```
+
+```bash
+(cd solomonar && blood run wsdl2blood.main -- --server ../service.wsdl standin) > standin/main.blood
+```
+
+```bash
+blood pkg lock && blood run standin.main -- 8080
+```

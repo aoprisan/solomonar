@@ -1,0 +1,94 @@
+/// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
+/// else. To refuse a request, answer `.Err(.Sender { why: ".." })`.
+///
+/// Usage: PORT [CERTIFICATE KEY]
+namespace valves
+
+/// What a caller has to log in with. Made up: change it, but not to a password in use anywhere.
+priv fn login() -> soapserver.Login { .Token { user: "user", password: "password" } }
+
+/// `SetValve`, SOAP 1.1.
+priv fn on_set_valve(_request: SetValve) -> Result<ValveState, soapserver.Refusal> { .Ok(ValveState.sample()) }
+
+/// `OldSetValve`, SOAP 1.1.
+priv fn on_old_set_valve(_header: CallerType, _request: SetValve) -> Result<ValveState, soapserver.Refusal> { .Ok(ValveState.sample()) }
+
+@derive(Copy)
+pub struct Standin {}
+
+impl soapserver.Service for Standin {
+    fn operations(_: Standin, _: str) -> Vec<soapserver.Operation> {
+        [
+            soapserver.Operation { name: "SetValve", action: "urn:example:Set", versions: [.V11], request: solomonar.Message.element<SetValve>(), login: login() },
+            soapserver.Operation { name: "OldSetValve", action: "urn:example:Set", versions: [.V11], request: solomonar.Message.element<SetValve>(), header: .Some(solomonar.Message.element<CallerType>()) },
+        ]
+    }
+
+    fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        match operation {
+            "SetValve" => soapserver.write(on_set_valve(soapserver.read<SetValve>(body)?))?
+            "OldSetValve" => soapserver.write(on_old_set_valve(soapserver.read_header<CallerType>(header)?, soapserver.read<SetValve>(body)?))?
+            _ => fail .Receiver { why: "no such operation" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
+        std.sys.Stdio.eprintln(soapserver.run(Standin {}, std.os.args()))
+        1
+    }
+}
+
+priv fn ValveState.sample() -> ValveState {
+    ValveState {
+        opening: .Value(1.5),
+        flow: [1.5],
+    }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct Caller {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct SetValve {
+    @solomonar.Xml(name: "Opening") pub opening: f64
+    @solomonar.Xml(name: "Speed") pub speed: Option<f32>
+    @solomonar.Xml(name: "Serial") pub serial: i64
+    @solomonar.Xml(name: "OnBehalfOf") pub on_behalf_of: Option<Caller>
+}
+
+impl solomonar.Message for SetValve {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "SetValve" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct ValveState {
+    @solomonar.Xml(name: "opening") pub opening: solomonar.Nillable<f64>
+    @solomonar.Xml(name: "flow") pub flow: Vec<f32>
+}
+
+impl solomonar.Message for ValveState {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "ValveState" } }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct CallerType {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+impl solomonar.Message for CallerType {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "Caller" } }
+}
