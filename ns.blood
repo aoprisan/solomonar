@@ -1,0 +1,486 @@
+/// A namespace-aware XML pull reader over `xml.Scanner`.
+///
+/// The scanner only cuts bytes into tokens. This file adds what makes a document: expanded names,
+/// matching tags, one root, resolved references, normalized line ends and attribute values, and
+/// limits. SOAP forbids a DTD, so any DOCTYPE is refused, and with it every entity expansion.
+namespace solomonar
+
+pub const XML_NS: str = "http://www.w3.org/XML/1998/namespace"
+pub const XMLNS_NS: str = "http://www.w3.org/2000/xmlns/"
+
+/// An expanded name: the namespace URI (`""` for none) and the local name. The prefix a sender
+/// chose is deliberately not kept, so nothing can come to depend on it.
+@derive(Eq, Hash, Show)
+pub struct Name {
+    pub uri: str
+    pub local: str
+}
+
+/// Whether `n` is `local` in the namespace `uri`.
+pub fn Name.is_named(n: Name, uri: str, local: str) -> bool { n.local == local && n.uri == uri }
+
+/// One attribute, its value decoded and normalized. Namespace declarations are not attributes.
+@derive(Eq, Show)
+pub struct Attr {
+    pub name: Name
+    pub value: str
+}
+
+/// `<a/>` reads as `Start` then `End`, exactly like `<a></a>`. Text on either side of a comment,
+/// a processing instruction or a CDATA boundary arrives as one `Text`, never an empty one.
+@derive(Eq, Show)
+pub enum Event {
+    Start { name: Name, attrs: Vec<Attr> }
+    End { name: Name }
+    Text { text: str }
+}
+
+/// One pull. `NeedMore` asks for `Reader.push` or `Reader.finish`; `Eof` is the end of a complete
+/// document.
+@derive(Eq, Show)
+pub enum Pull {
+    Event { event: Event }
+    NeedMore
+    Eof
+}
+
+/// Caps on untrusted input. `max_attributes` is per tag and counts namespace declarations;
+/// `max_namespaces` counts the declarations in scope at once.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub max_bytes: u64 = 8_388_608
+    pub max_depth: u64 = 128
+    pub max_attributes: u64 = 256
+    pub max_namespaces: u64 = 256
+}
+
+/// Why a document was refused. `at` is a byte offset into the input as received.
+@derive(Eq, Show)
+pub enum XmlError {
+    /// The markup itself is broken.
+    Syntax { at: u64, fault: xml.Fault }
+    /// The input ended inside a token or an open element.
+    Truncated { at: u64 }
+    /// The input has no root element.
+    Empty
+    Doctype { at: u64 }
+    /// The XML declaration is malformed or is not for XML 1.x.
+    BadDeclaration { at: u64 }
+    /// Only UTF-8, and its subset US-ASCII, is read.
+    UnsupportedEncoding { encoding: str }
+    /// An element or attribute name that is not a `prefix:local` or `local` name.
+    BadName { at: u64 }
+    UnboundPrefix { at: u64, prefix: str }
+    /// A declaration that rebinds `xml` or `xmlns`, or undeclares a prefix.
+    BadNamespace { at: u64, prefix: str }
+    /// Two attributes with the same expanded name, written with different prefixes.
+    DuplicateAttribute { at: u64, name: Name }
+    /// An undefined entity, or a character reference to something XML forbids.
+    BadReference { at: u64 }
+    MismatchedEnd { at: u64, expected: str, found: str }
+    /// An end tag with no element open.
+    UnexpectedEnd { at: u64 }
+    SecondRoot { at: u64 }
+    TextOutsideRoot { at: u64 }
+    TooLarge { max: u64 }
+    TooDeep { at: u64, max: u64 }
+    TooManyAttributes { at: u64, max: u64 }
+    TooManyNamespaces { at: u64, max: u64 }
+    /// `push` was called after `finish`.
+    PushAfterFinish
+}
+
+priv struct Frame {
+    /// The tag as written: end tags match on this, not on the expanded name.
+    priv qualified: str
+    priv name: Name
+    /// How many bindings were in scope outside this element.
+    priv outer_bindings: u64
+}
+
+priv struct Binding {
+    priv prefix: str
+    priv uri: str
+}
+
+priv struct RawAttr {
+    priv prefix: str
+    priv local: str
+    priv value: str
+}
+
+pub struct Reader {
+    priv limits: Limits
+    priv scan: xml.Scanner
+    /// Bytes pushed but not yet given to the scanner. Feeding it only when it has run dry keeps
+    /// the offsets of `held` valid across `push`.
+    priv inbox: std.bytes.Bytes
+    priv received: u64
+    priv oversized: bool
+    priv finished: bool
+    priv started: bool
+    priv root_closed: bool
+    priv frames: Vec<Frame>
+    priv bindings: Vec<Binding>
+    priv text: std.bytes.Bytes
+    /// A tag read while `text` was pending; the text goes out first.
+    priv held: Option<xml.Token>
+    /// The last event opened an empty-element tag, so its `End` is next.
+    priv end_due: bool
+    priv dead: Option<XmlError>
+}
+
+pub fn Reader.new(limits: Limits) -> Reader {
+    // `max_bytes` is enforced in `push`, so no single token can reach the scanner's own cap.
+    let opts = xml.Options { max_token_bytes: std.num.max(limits.max_bytes, 1), max_attributes: limits.max_attributes }
+    Reader {
+        limits,
+        scan: xml.Scanner.with_options(opts),
+        inbox: std.bytes.Bytes.new(),
+        received: 0,
+        oversized: false,
+        finished: false,
+        started: false,
+        root_closed: false,
+        frames: [],
+        bindings: [],
+        text: std.bytes.Bytes.new(),
+        held: .None,
+        end_due: false,
+        dead: .None,
+    }
+}
+
+/// A reader over a whole document: `next` never answers `NeedMore`.
+pub fn Reader.of_bytes(doc: [u8], limits: Limits) -> Reader {
+    let r = Reader.new(limits)
+    r.push(doc)
+    r.finish()
+    r
+}
+
+/// Adds input, split anywhere. Bytes past `max_bytes` are dropped, and `next` fails `TooLarge`
+/// when it reaches them.
+pub fn Reader.push(mut r: Reader, chunk: [u8]) {
+    if r.finished {
+        if r.dead.is_none() { r.dead = .Some(.PushAfterFinish) }
+        return
+    }
+    let room = r.limits.max_bytes - r.received
+    let take = std.num.min(chunk.len(), room)
+    if take < chunk.len() { r.oversized = true }
+    r.inbox.push_bytes(chunk[0..take])
+    r.received += take
+}
+
+pub fn Reader.finish(mut r: Reader) { r.finished = true }
+
+/// The URI `prefix` is bound to where the reader stands, for names inside values such as
+/// `xsi:type` or `faultcode`. `""` asks for the default namespace, which is `""` when undeclared.
+/// After `Start` and `Text` the element's own declarations are in scope; after its `End` they
+/// are not.
+pub fn Reader.resolve_prefix(r: Reader, prefix: str) -> Option<str> {
+    if prefix == "xml" { return .Some(XML_NS) }
+    let i = r.bindings.len()
+    while i > 0 {
+        i -= 1
+        if r.bindings[i].prefix == prefix { return .Some(r.bindings[i].uri.clone()) }
+    }
+    if prefix == "" { .Some("") } else { .None }
+}
+
+/// The next event. A failure is final: later calls repeat it.
+pub fn Reader.next(mut r: Reader) -> Pull fails { XmlError } {
+    if r.dead is .Some(e) { fail e.clone() }
+    step(mut r) catch {
+        e => {
+            r.dead = .Some(e.clone())
+            fail e
+        }
+    }
+}
+
+priv fn step(mut r: Reader) -> Pull fails { XmlError } {
+    if r.end_due {
+        r.end_due = false
+        return .Event(close_element(mut r)?)
+    }
+    loop {
+        let token = if r.held is .Some(t) {
+            r.held = .None
+            t
+        } else {
+            match advance(mut r)? {
+                .Token { token } => token
+                .NeedMore => return .NeedMore
+                .Eof => return at_eof(r)?
+            }
+        }
+        let at = token_offset(r, token)
+        let first = !r.started
+        r.started = true
+        match token.kind {
+            .Comment => {}
+            .Pi => check_pi(token.qualified(r.scan.buffer()), token.content(r.scan.buffer()), at)?
+            .Declaration => {
+                if std.bytes.eq(token.qualified(r.scan.buffer()), "DOCTYPE") { fail .Doctype { at } }
+                fail .Syntax { at, fault: .BadMarkup }
+            }
+            .Text => take_text(mut r, token, at, first)?
+            .Cdata => {
+                if r.frames.is_empty() { fail .TextOutsideRoot { at } }
+                push_normalized(token.content(r.scan.buffer()), mut r.text)
+            }
+            .StartTag | .EmptyTag | .EndTag => {
+                if !r.text.is_empty() {
+                    r.held = .Some(token)
+                    return .Event(.Text(take_pending_text(mut r)))
+                }
+                if token.kind is .EndTag {
+                    check_end(r, token, at)?
+                    return .Event(close_element(mut r)?)
+                }
+                let event = open_element(mut r, token, at)?
+                r.end_due = token.kind is .EmptyTag
+                return .Event(event)
+            }
+        }
+    }
+}
+
+/// The scanner's next step, feeding it `inbox` when it runs dry.
+priv fn advance(mut r: Reader) -> xml.Step fails { XmlError } {
+    loop {
+        let step = r.scan.next() catch {
+            xml.Error.Malformed { at, fault } => fail .Syntax { at, fault }
+            xml.Error.Truncated { at } => fail .Truncated { at }
+            xml.Error.TooLarge { .. } => fail .TooLarge { max: r.limits.max_bytes }
+            xml.Error.TooManyAttributes { at, cap } => fail .TooManyAttributes { at, max: cap }
+            xml.Error.WrongState { .. } => fail .PushAfterFinish
+        }
+        if !(step is .NeedMore) { return step }
+        if !r.inbox.is_empty() {
+            r.scan.push(r.inbox)
+            r.inbox.clear()
+        } else if r.oversized {
+            fail .TooLarge { max: r.limits.max_bytes }
+        } else if r.finished {
+            r.scan.finish()
+        } else {
+            return .NeedMore
+        }
+    }
+}
+
+priv fn at_eof(r: Reader) -> Pull fails { XmlError } {
+    if !r.frames.is_empty() { fail .Truncated { at: r.received } }
+    if !r.root_closed { fail .Empty }
+    .Eof
+}
+
+/// Where `token` starts in the input. Only valid for the token read last.
+priv fn token_offset(r: Reader, token: xml.Token) -> u64 { r.scan.offset() - (token.end - token.start) }
+
+priv fn take_pending_text(mut r: Reader) -> str {
+    // The scanner has already validated UTF-8, so nothing is replaced here.
+    let text = std.text.from_utf8_lossy(r.text)
+    r.text.clear()
+    text
+}
+
+priv fn take_text(mut r: Reader, token: xml.Token, at: u64, first: bool) fails { XmlError } {
+    let raw = token.content(r.scan.buffer())
+    let skip: u64 = if first && std.bytes.starts_with(raw, BOM) { 3 } else { 0 }
+    let body = raw[skip..]
+    if r.frames.is_empty() {
+        // References are not allowed out here either, so look at the bytes as written.
+        for b in body { if !is_space(b) { fail .TextOutsideRoot { at: at + skip } } }
+        return
+    }
+    decode_into(body, at + skip, false, mut r.text)?
+}
+
+priv const BOM: [u8; 3] = b"\xef\xbb\xbf"
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// Appends `raw` with CRLF and lone CR turned into LF (XML 1.0 section 2.11).
+priv fn push_normalized(raw: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    for i in 0..raw.len() {
+        if raw[i] == '\r' {
+            out.push_bytes(raw[from..i])
+            if i + 1 >= raw.len() || raw[i + 1] != '\n' { out.push_byte('\n') }
+            from = i + 1
+        }
+    }
+    out.push_bytes(raw[from..])
+}
+
+/// Appends `raw` with line ends normalized and references resolved. In an attribute, white space
+/// written literally becomes a space, but white space written as a reference stays (3.3.3).
+priv fn decode_into(raw: [u8], at: u64, attribute: bool, mut out: std.bytes.Bytes) fails { XmlError } {
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == '&' {
+            let semi = std.bytes.find_byte(raw, i, raw.len(), ';')
+            if semi == raw.len() { fail .BadReference { at: at + i } }
+            let reference = raw[i..semi + 1]
+            // `&&amp;` would otherwise pass as one reference that got shorter.
+            if std.bytes.find_byte(reference, 1, reference.len(), '&') != reference.len() { fail .BadReference { at: at + i } }
+            let before = out.len()
+            xml.decode_into(reference, mut out)
+            // `xml` leaves a reference it cannot resolve as it was; a resolved one is shorter.
+            if out.len() - before >= reference.len() { fail .BadReference { at: at + i } }
+            i = semi + 1
+            continue
+        }
+        if b == '\r' {
+            out.push_byte(if attribute { ' ' } else { '\n' })
+            i += if i + 1 < raw.len() && raw[i + 1] == '\n' { 2 } else { 1 }
+            continue
+        }
+        out.push_byte(if attribute && is_space(b) { ' ' } else { b })
+        i += 1
+    }
+}
+
+/// Only the XML declaration matters; other processing instructions are skipped.
+priv fn check_pi(target: [u8], body: [u8], at: u64) fails { XmlError } {
+    if std.bytes.find_byte(target, 0, target.len(), ':') != target.len() { fail .BadName { at } }
+    if !std.bytes.eq(target, "xml") { return }
+    let i: u64 = 0
+    // Which pseudo-attributes may still come: version, encoding, standalone, in that order.
+    let seen: u64 = 0
+    loop {
+        let gap = i
+        while i < body.len() && is_space(body[i]) { i += 1 }
+        if i == body.len() { break }
+        if i == gap { fail .BadDeclaration { at } }
+        let name_from = i
+        while i < body.len() && body[i] != '=' && !is_space(body[i]) { i += 1 }
+        let name = body[name_from..i]
+        while i < body.len() && is_space(body[i]) { i += 1 }
+        if i == body.len() || body[i] != '=' { fail .BadDeclaration { at } }
+        i += 1
+        while i < body.len() && is_space(body[i]) { i += 1 }
+        if i == body.len() || (body[i] != '"' && body[i] != '\'') { fail .BadDeclaration { at } }
+        let from = i + 1
+        let to = std.bytes.find_byte(body, from, body.len(), body[i])
+        if to == body.len() { fail .BadDeclaration { at } }
+        let value = std.text.from_utf8_lossy(body[from..to])
+        i = to + 1
+        if seen == 0 && std.bytes.eq(name, "version") {
+            if !value.starts_with("1.") { fail .BadDeclaration { at } }
+            seen = 1
+        } else if seen == 1 && std.bytes.eq(name, "encoding") {
+            if !std.text.eq_ignore_ascii_case(value, "utf-8") && !std.text.eq_ignore_ascii_case(value, "us-ascii") {
+                fail .UnsupportedEncoding { encoding: value }
+            }
+            seen = 2
+        } else if (seen == 1 || seen == 2) && std.bytes.eq(name, "standalone") {
+            if value != "yes" && value != "no" { fail .BadDeclaration { at } }
+            seen = 3
+        } else {
+            fail .BadDeclaration { at }
+        }
+    }
+    if seen == 0 { fail .BadDeclaration { at } }
+}
+
+/// Splits a tag or attribute name into prefix and local name, refusing what the scanner lets
+/// through: `a:b:c`, `:a`, `a:` and a local name that starts like `1` or `-`.
+priv fn split_qualified(qualified: [u8], at: u64) -> (str, str) fails { XmlError } {
+    let n = qualified.len()
+    let colon = std.bytes.find_byte(qualified, 0, n, ':')
+    let from = if colon == n { 0 } else { colon + 1 }
+    if colon == 0 || from == n { fail .BadName { at } }
+    if std.bytes.find_byte(qualified, from, n, ':') != n { fail .BadName { at } }
+    let local = std.text.from_utf8_lossy(qualified[from..])
+    let first: u32 = std.text.decode_char(local, 0).c
+    if !starts_name(first) { fail .BadName { at } }
+    let prefix = if colon == n { "" } else { std.text.from_utf8_lossy(qualified[0..colon]) }
+    (prefix, local)
+}
+
+/// Whether `c`, already known to be a name character, may also begin a name: the characters XML
+/// allows only after the first are digits, `-`, `.`, U+B7, U+300-U+36F and U+203F-U+2040.
+priv fn starts_name(c: u32) -> bool {
+    !((c >= '0' && c <= '9') || c == '-' || c == '.' || c == 0xB7 || (c >= 0x300 && c <= 0x36F) || c == 0x203F || c == 0x2040)
+}
+
+priv fn open_element(mut r: Reader, token: xml.Token, at: u64) -> Event fails { XmlError } {
+    if r.frames.is_empty() && r.root_closed { fail .SecondRoot { at } }
+    if r.frames.len() >= r.limits.max_depth { fail .TooDeep { at, max: r.limits.max_depth } }
+    let outer_bindings = r.bindings.len()
+    let qualified = std.text.from_utf8_lossy(token.qualified(r.scan.buffer()))
+    let (prefix, local) = split_qualified(std.bytes.of_str(qualified), at)?
+    // Declarations apply to the whole tag, including what is written before them.
+    let raw = read_attributes(mut r, token, at)?
+    let attrs: Vec<Attr> = []
+    for a in raw {
+        // The default namespace does not apply to attributes.
+        let uri = if a.prefix == "" { "" } else { require_prefix(r, a.prefix, at)? }
+        let name = Name { uri, local: a.local.clone() }
+        if a.prefix != "" {
+            for other in attrs { if other.name == name { fail .DuplicateAttribute { at, name } } }
+        }
+        attrs.push(Attr { name, value: a.value.clone() })
+    }
+    let name = Name { uri: require_prefix(r, prefix, at)?, local }
+    r.frames.push(Frame { qualified, name: name.clone(), outer_bindings })
+    .Start { name, attrs }
+}
+
+/// The tag's ordinary attributes. Its namespace declarations go into scope on the way.
+priv fn read_attributes(mut r: Reader, token: xml.Token, at: u64) -> Vec<RawAttr> fails { XmlError } {
+    let raw: Vec<RawAttr> = []
+    let base = at - token.start
+    let it = token.attrs(r.scan.buffer())
+    while it.next(r.scan.buffer()) is .Some(a) {
+        let attr_at = base + a.name_start
+        let (prefix, local) = split_qualified(a.qualified(r.scan.buffer()), attr_at)?
+        let decoded = std.bytes.Bytes.new()
+        decode_into(a.raw_value(r.scan.buffer()), base + a.value_start, true, mut decoded)?
+        let value = std.text.from_utf8_lossy(decoded)
+        if prefix == "xmlns" {
+            declare(mut r, local, value, attr_at)?
+        } else if prefix == "" && local == "xmlns" {
+            declare(mut r, "", value, attr_at)?
+        } else {
+            raw.push(RawAttr { prefix, local, value })
+        }
+    }
+    raw
+}
+
+/// Binds `prefix` (`""` for the default namespace) for the element being opened.
+priv fn declare(mut r: Reader, prefix: str, uri: str, at: u64) fails { XmlError } {
+    let reserved = prefix == "xmlns" || uri == XMLNS_NS || (prefix == "xml") != (uri == XML_NS)
+    // `xmlns=""` undeclares the default namespace; `xmlns:p=""` is an error in Namespaces 1.0.
+    if reserved || (uri == "" && prefix != "") { fail .BadNamespace { at, prefix: prefix.clone() } }
+    if r.bindings.len() >= r.limits.max_namespaces { fail .TooManyNamespaces { at, max: r.limits.max_namespaces } }
+    r.bindings.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
+}
+
+priv fn require_prefix(r: Reader, prefix: str, at: u64) -> str fails { XmlError } {
+    r.resolve_prefix(prefix) ?? { fail .UnboundPrefix { at, prefix: prefix.clone() } }
+}
+
+priv fn check_end(r: Reader, token: xml.Token, at: u64) fails { XmlError } {
+    if r.frames.is_empty() { fail .UnexpectedEnd { at } }
+    let found = token.qualified(r.scan.buffer())
+    let expected = r.frames[r.frames.len() - 1].qualified.clone()
+    if !std.bytes.eq(found, expected) {
+        fail .MismatchedEnd { at, expected, found: std.text.from_utf8_lossy(found) }
+    }
+}
+
+/// Leaves the innermost element, taking its namespace declarations out of scope.
+priv fn close_element(mut r: Reader) -> Event fails { XmlError } {
+    let frame = r.frames.pop() catch { NotFound { .. } => fail .UnexpectedEnd { at: r.received } }
+    r.bindings.truncate(frame.outer_bindings)
+    if r.frames.is_empty() { r.root_closed = true }
+    .End { name: frame.name.clone() }
+}

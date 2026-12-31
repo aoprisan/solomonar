@@ -1,0 +1,49 @@
+/// What `ns.blood` relies on `xml.Scanner` to do, and to leave undone. When a toolchain upgrade
+/// breaks one of these, re-read docs/FINDINGS.md before touching the reader.
+namespace solomonar
+
+priv fn scan_kinds(src: [u8]) -> str {
+    let s = xml.Scanner.new()
+    s.push(src)
+    s.finish()
+    let out = ""
+    try {
+        while s.next()? is .Token(token) {
+            if out != "" { out.push(" ") }
+            out.push("${token.kind}")
+        }
+    } catch { e => out.push(" !$e") }
+    out.replace("TokenKind.", "")
+}
+
+test "xml: the scanner does not check document structure" {
+    assert scan_kinds("<a></b>") == "StartTag EndTag"
+    assert scan_kinds("<a/><b/>") == "EmptyTag EmptyTag"
+    assert scan_kinds("<a>") == "StartTag"
+    assert scan_kinds("text") == "Text"
+    assert scan_kinds("<p:a/>") == "EmptyTag"
+    assert scan_kinds("<a:b:c/>") == "EmptyTag"
+}
+
+test "xml: a doctype and a byte order mark come through as tokens" {
+    assert scan_kinds("<!DOCTYPE a [<!ENTITY x \"y\">]><a/>") == "Declaration EmptyTag"
+    assert scan_kinds("\u{feff}<a/>") == "Text EmptyTag"
+}
+
+test "xml: the declared encoding is not acted on" {
+    assert scan_kinds("<?xml version=\"1.0\" encoding=\"latin1\"?><a/>") == "Pi EmptyTag"
+}
+
+test "xml: decode leaves line ends alone and unknown references as they were" {
+    assert xml.decode("1\r\n2\t&lt;&nope;&#0;&") == "1\r\n2\t<&nope;&#0;&"
+}
+
+test "xml: named and attr look at the local name only" {
+    let s = xml.Scanner.new()
+    s.push("<evil:Envelope x:id=\"1\" id=\"2\"/>")
+    s.finish()
+    let .Token(token) = s.next()? else { assert false; return }
+    assert token.named(s.buffer(), "Envelope")
+    let .Some(a) = token.attr(s.buffer(), "id") else { assert false; return }
+    assert a.value(s.buffer()) == "1"
+}
