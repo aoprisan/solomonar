@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <soap:Body>
+    <GetMeterReply xmlns="urn:example:meters">
+      <Serial>A-1 &amp; co</Serial>
+      <Reading xsi:type="xsd:decimal">12.50</Reading>
+      <Note xsi:nil="true" />
+    </GetMeterReply>
+  </soap:Body>
+</soap:Envelope>

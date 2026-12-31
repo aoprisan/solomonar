@@ -1,0 +1,175 @@
+/// Writes XML elements by expanded name, declaring namespaces as they are needed.
+namespace solomonar
+
+/// A value that XML 1.0 cannot carry in any form, such as U+0000 or U+FFFE. `xml.escape_text`
+/// would drop it silently and send something else than was asked.
+@derive(Copy, Eq, Show)
+pub struct UnwritableText { pub at: u64 }
+
+/// Calls out of order (an attribute after content, an `end` too many) and names that are not XML
+/// names are mistakes in the calling code, not in its data, so they trap.
+pub struct Writer {
+    priv out: std.bytes.Bytes
+    /// Qualified names of the open elements, and the bindings outside each.
+    priv open: Vec<OpenTag>
+    priv bindings: Vec<Binding>
+    /// The last start tag still lacks its `>`, so attributes may follow.
+    priv in_tag: bool
+}
+
+priv struct OpenTag {
+    priv qualified: str
+    priv outer_bindings: u64
+}
+
+pub fn Writer.new() -> Writer {
+    Writer { out: std.bytes.Bytes.new(), open: [], bindings: [], in_tag: false }
+}
+
+/// Opens an element. A prefix already bound to `uri` is used; otherwise `uri` becomes the default
+/// namespace from here in.
+pub fn Writer.start(mut w: Writer, uri: str, local: str) {
+    let found = w.find_prefix(uri)
+    let prefix = found.clone() ?? ""
+    w.open_tag(prefix, local)
+    if found is .None { w.declare("", uri) }
+}
+
+/// Opens an element under a chosen prefix, declaring it when it does not already mean `uri`.
+pub fn Writer.start_prefixed(mut w: Writer, prefix: str, uri: str, local: str) {
+    assert prefix != "" && uri != ""
+    let bound = w.binding_of(prefix) == uri
+    w.open_tag(prefix, local)
+    if !bound { w.declare(prefix, uri) }
+}
+
+/// Adds an attribute to the element just opened.
+pub fn Writer.attr(mut w: Writer, uri: str, local: str, value: str) fails { UnwritableText } {
+    check_writable(value)?
+    assert w.in_tag && is_ncname(local)
+    let prefix = ""
+    if uri == XML_NS {
+        prefix = "xml"
+    } else if uri != "" {
+        // The default namespace does not reach attributes, so this needs a real prefix.
+        prefix = w.find_attr_prefix(uri) ?? w.fresh_prefix()
+        if w.binding_of(prefix) != uri { w.declare(prefix, uri) }
+    }
+    w.out.push_byte(' ')
+    if prefix != "" { w.out.push_str("$prefix:") }
+    w.out.push_str(local)
+    w.out.push_str("=\"")
+    xml.escape_attr(mut w.out, value)
+    w.out.push_byte('"')
+}
+
+pub fn Writer.text(mut w: Writer, value: str) fails { UnwritableText } {
+    check_writable(value)?
+    assert !w.open.is_empty()
+    if value == "" { return }
+    close_tag(mut w)
+    xml.escape_text(mut w.out, value)
+}
+
+/// Closes the innermost element, as `<a/>` when it holds nothing.
+pub fn Writer.end(mut w: Writer) {
+    assert !w.open.is_empty()
+    let tag = w.open.pop() catch { NotFound { .. } => return }
+    if w.in_tag {
+        w.out.push_str("/>")
+        w.in_tag = false
+    } else {
+        w.out.push_str("</${tag.qualified}>")
+    }
+    w.bindings.truncate(tag.outer_bindings)
+}
+
+/// The bytes written. Every element must have been closed.
+pub fn Writer.into_bytes(move w: Writer) -> Vec<u8> {
+    assert w.open.is_empty()
+    let Writer { out, .. } = move w
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn Writer.open_tag(mut w: Writer, prefix: str, local: str) {
+    assert is_ncname(local) && (prefix == "" || is_ncname(prefix))
+    close_tag(mut w)
+    let qualified = if prefix == "" { local.clone() } else { "$prefix:$local" }
+    w.out.push_byte('<')
+    w.out.push_str(qualified)
+    w.open.push(OpenTag { qualified, outer_bindings: w.bindings.len() })
+    w.in_tag = true
+}
+
+priv fn close_tag(mut w: Writer) {
+    if w.in_tag { w.out.push_byte('>') }
+    w.in_tag = false
+}
+
+priv fn Writer.declare(mut w: Writer, prefix: str, uri: str) {
+    assert (try check_writable(uri)).is_ok() && uri != XML_NS && uri != XMLNS_NS && prefix != "xml" && prefix != "xmlns"
+    w.out.push_str(if prefix == "" { " xmlns=\"" } else { " xmlns:$prefix=\"" })
+    xml.escape_attr(mut w.out, uri)
+    w.out.push_byte('"')
+    w.bindings.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
+}
+
+/// What `prefix` means here; `""` when it is unbound, which no real prefix can be bound to.
+priv fn Writer.binding_of(w: Writer, prefix: str) -> str {
+    let i = w.bindings.len()
+    while i > 0 {
+        i -= 1
+        if w.bindings[i].prefix == prefix { return w.bindings[i].uri.clone() }
+    }
+    ""
+}
+
+/// The innermost prefix that means `uri` here and is not hidden by a nearer declaration.
+priv fn Writer.find_prefix(w: Writer, uri: str) -> Option<str> {
+    if w.binding_of("") == uri { return .Some("") }
+    w.find_attr_prefix(uri)
+}
+
+priv fn Writer.find_attr_prefix(w: Writer, uri: str) -> Option<str> {
+    let i = w.bindings.len()
+    while i > 0 {
+        i -= 1
+        let prefix = w.bindings[i].prefix.clone()
+        if prefix != "" && w.bindings[i].uri == uri && w.binding_of(prefix) == uri { return .Some(prefix) }
+    }
+    .None
+}
+
+priv fn Writer.fresh_prefix(w: Writer) -> str {
+    let n = w.bindings.len()
+    while w.binding_of("n$n") != "" { n += 1 }
+    "n$n"
+}
+
+priv fn is_ncname(name: str) -> bool {
+    let plain = name != ""
+    for b in std.bytes.of_str(name) { if b >= 0x80 || xml_name_byte(b) == .Never { plain = false } }
+    if plain { return xml_name_byte(name.byte(0)) == .Start }
+    // Beyond ASCII the reader knows the rule, so ask it.
+    if name.contains(":") { return false }
+    let r = Reader.of_bytes("<$name/>", Limits {})
+    (try r.next()) is .Ok(.Event { event: .Start { name: n, attrs } }) && n.local == name && attrs.is_empty()
+}
+
+@derive(Copy, Eq)
+priv enum NameByte { Start, Later, Never }
+
+priv fn xml_name_byte(b: u8) -> NameByte {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' { return .Start }
+    if (b >= '0' && b <= '9') || b == '-' || b == '.' { .Later } else { .Never }
+}
+
+priv fn check_writable(value: str) fails { UnwritableText } {
+    let b = std.bytes.of_str(value)
+    for i in 0..b.len() {
+        let c = b[i]
+        // U+FFFE and U+FFFF are EF BF BE and EF BF BF.
+        let last_two = c == 0xEF && b[i + 1] == 0xBF && b[i + 2] >= 0xBE
+        if (c < 0x20 && !is_space(c)) || last_two { fail UnwritableText { at: i } }
+    }
+}

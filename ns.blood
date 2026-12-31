@@ -127,6 +127,9 @@ pub struct Reader {
     priv held: Option<xml.Token>
     /// The last event opened an empty-element tag, so its `End` is next.
     priv end_due: bool
+    /// Where the tag behind the last `Start` or `End` lies in the input.
+    priv tag_from: u64
+    priv tag_to: u64
     priv dead: Option<XmlError>
 }
 
@@ -147,6 +150,8 @@ pub fn Reader.new(limits: Limits) -> Reader {
         text: std.bytes.Bytes.new(),
         held: .None,
         end_due: false,
+        tag_from: 0,
+        tag_to: 0,
         dead: .None,
     }
 }
@@ -236,6 +241,8 @@ priv fn step(mut r: Reader) -> Pull fails { XmlError } {
                     r.held = .Some(token)
                     return .Event(.Text(take_pending_text(mut r)))
                 }
+                r.tag_from = at
+                r.tag_to = at + (token.end - token.start)
                 if token.kind is .EndTag {
                     check_end(r, token, at)?
                     return .Event(close_element(mut r)?)
@@ -483,4 +490,27 @@ priv fn close_element(mut r: Reader) -> Event fails { XmlError } {
     r.bindings.truncate(frame.outer_bindings)
     if r.frames.is_empty() { r.root_closed = true }
     .End { name: frame.name.clone() }
+}
+
+/// After a `Start`: how long the tag's name is as written, and the declarations in scope around the
+/// element that it does not make itself, as attributes ready to insert after that name.
+priv fn outer_context(r: Reader) -> (u64, str) {
+    let frame = r.frames[r.frames.len() - 1]
+    let out = std.bytes.Bytes.new()
+    let seen: Vec<str> = []
+    let i = r.bindings.len()
+    while i > 0 {
+        i -= 1
+        let b = r.bindings[i]
+        if seen.contains(b.prefix) { continue }
+        seen.push(b.prefix.clone())
+        // An undeclared default namespace needs no words: a detached element starts with none.
+        if i >= frame.outer_bindings || b.uri == "" { continue }
+        out.push_str(if b.prefix == "" { " xmlns" } else { " xmlns:" })
+        out.push_str(b.prefix)
+        out.push_str("=\"")
+        xml.escape_attr(mut out, b.uri)
+        out.push_byte('"')
+    }
+    (frame.qualified.len(), std.text.from_utf8_lossy(out))
 }

@@ -39,7 +39,10 @@ Beyond the gaps the plan listed, it also:
 - rejects a repeated attribute only when the qualified names are equal, not when two prefixes
   share a URI.
 
-`ns.blood` handles all of these. The scanner itself does refuse bad UTF-8, `]]>` in text, `<` in
+And on the way out, `xml.escape_text` and `xml.escape_attr` silently drop characters XML cannot carry
+(U+0000, U+FFFE and the like). `Writer` fails with `UnwritableText` instead of sending altered data.
+
+`ns.blood` handles the reading side. The scanner itself does refuse bad UTF-8, `]]>` in text, `<` in
 attribute values, and an XML declaration that is not at the start.
 
 ## What later milestones should know
@@ -58,6 +61,33 @@ attribute values, and an XML declaration that is not at the start.
   at the method, and SOAP faults arrive as 500 on a POST.
 - **`max_response_bytes` defaults to 8 MiB**, and `Limits.max_bytes` uses the same number. An
   oversized body fails `ResponseError.BodyTooLarge`, which carries the status.
+
+- **Decode long lists with `Fragment.reader`, not `Fragment.open` (M3).** `open` copies the namespace
+  declarations in scope onto every child and stops after 8 MiB of copies.
+- **`fails E` in a closure type is built in.** It is not a type parameter, and it cannot name a
+  concrete failure type.
+
+## Choices made in M2
+
+No real server has confirmed these; the messages in `fixtures/synthetic/` are hand-written.
+
+- A 1.1 fault must have unqualified `faultcode` and `faultstring`, as the specification says. A server
+  that puts them in the SOAP namespace gets `Missing { path: "Envelope/Body/Fault/faultcode" }`. If
+  one turns up, that becomes a named quirk.
+- A fault code that is not a resolvable name (`Server`, `undeclared:Server`) does not hide the fault:
+  its text is kept and its kind is `Other`.
+- Unknown extra children of a fault are ignored; a repeated known child is refused.
+- `mustUnderstand="true"` is accepted in 1.1 too, where only `0` and `1` are legal.
+- Anything beside a `Fault` in the body is refused.
+
+## How the envelope layer was checked
+
+- 4,000 generated documents: every detached child equals the original subtree according to Python's
+  ElementTree. A property test compares the event streams inside the repo as well.
+- A written 1.2 envelope read by ElementTree gives back the names, attributes and text put in.
+- Five hostile 3-8 MB envelopes (deep subcodes, 1.9 million body items, 600,000 headers, namespace
+  amplification, one huge text) each ended within half a second and 81 MB of memory.
+- Not checked: validation against the official SOAP schemas, and any real server.
 
 ## How the reader was checked
 

@@ -1,0 +1,95 @@
+/// Elements cut out of a document so that each can be read on its own.
+namespace solomonar
+
+/// One element as a standalone document. `xml` is the bytes as received, with the namespace
+/// declarations that were in scope around it added to its tag: names, and prefixes inside values
+/// such as `xsi:type="p:T"`, mean what they meant in place.
+@derive(Eq, Show)
+pub struct Fragment {
+    pub name: Name
+    pub xml: str
+}
+
+/// An element opened one level deep.
+@derive(Eq, Show)
+pub struct Element {
+    pub name: Name
+    pub attrs: Vec<Attr>
+    pub children: Vec<Fragment>
+    /// The element's own text, without its children's, joined.
+    pub text: str
+}
+
+/// Copying declarations onto every child could make a small hostile document very large. This
+/// caps what one `open` may add. Long lists can reach it honestly, so decode those with
+/// `Fragment.reader`, which copies nothing.
+priv const MAX_ADDED_BYTES: u64 = 8_388_608
+
+/// Limits for text that was already read under the caller's limits, which copied declarations
+/// must not push over.
+priv fn trusted_limits(doc: str) -> Limits {
+    Limits {
+        max_bytes: doc.len(),
+        max_depth: std.u64.MAX,
+        max_attributes: std.u64.MAX,
+        max_namespaces: std.u64.MAX,
+    }
+}
+
+/// A reader over the element, for typed decoding.
+pub fn Fragment.reader(f: Fragment) -> Reader { Reader.of_bytes(f.xml, trusted_limits(f.xml)) }
+
+/// The element's attributes, text and children.
+pub fn Fragment.open(f: Fragment) -> Element fails { XmlError } { open_document(f.xml, trusted_limits(f.xml))? }
+
+/// The value of the attribute `local` in `uri`; `""` is the usual, unprefixed kind.
+pub fn Element.attr(e: Element, uri: str, local: str) -> Option<str> {
+    for a in e.attrs { if a.name.is_named(uri, local) { return .Some(a.value.clone()) } }
+    .None
+}
+
+/// Reads all of `doc`, checking it to the end, and opens its root.
+priv fn open_document(doc: [u8], limits: Limits) -> Element fails { XmlError } {
+    let r = Reader.of_bytes(doc, limits)
+    let name = Name { uri: "", local: "" }
+    let attrs: Vec<Attr> = []
+    let children: Vec<Fragment> = []
+    let text = ""
+    let depth: u64 = 0
+    let added: u64 = 0
+    let child = Name { uri: "", local: "" }
+    let child_xml = std.bytes.Bytes.new()
+    let copied_to: u64 = 0
+    loop {
+        match r.next()? {
+            .Event { event: .Start { name: n, attrs: a } } => {
+                if depth == 0 {
+                    name = n.clone()
+                    attrs = a.clone()
+                } else if depth == 1 {
+                    let (name_len, context) = outer_context(r)
+                    added += context.len()
+                    if added > MAX_ADDED_BYTES { fail .TooLarge { max: MAX_ADDED_BYTES } }
+                    child = n.clone()
+                    copied_to = r.tag_from + 1 + name_len
+                    child_xml.clear()
+                    child_xml.push_bytes(doc[r.tag_from..copied_to])
+                    child_xml.push_str(context)
+                }
+                depth += 1
+            }
+            .Event { event: .End { .. } } => {
+                depth -= 1
+                if depth == 1 {
+                    child_xml.push_bytes(doc[copied_to..r.tag_to])
+                    children.push(Fragment { name: child.clone(), xml: std.text.from_utf8_lossy(child_xml) })
+                }
+            }
+            .Event { event: .Text { text: t } } => if depth == 1 { text.push(t) }
+            .Eof => break
+            // Not reached: the whole document has been given.
+            .NeedMore => fail .Truncated { at: doc.len() }
+        }
+    }
+    Element { name, attrs, children, text }
+}

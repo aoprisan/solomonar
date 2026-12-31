@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:e="urn:example:errors" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <SOAP-ENV:Body>
+    <SOAP-ENV:Fault>
+      <faultcode>SOAP-ENV:Client.Validation</faultcode>
+      <faultstring xml:lang="ro">Serie necunoscută</faultstring>
+      <faultactor>urn:example:gateway</faultactor>
+      <detail>
+        <e:UnknownMeter xsi:type="e:NotFound"><e:Serial>A-1</e:Serial></e:UnknownMeter>
+      </detail>
+    </SOAP-ENV:Fault>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>

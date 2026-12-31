@@ -1,0 +1,23 @@
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://www.w3.org/2005/08/addressing">
+  <s:Header>
+    <a:Action s:mustUnderstand="1">urn:example:fault</a:Action>
+  </s:Header>
+  <s:Body>
+    <s:Fault>
+      <s:Code>
+        <s:Value>s:Sender</s:Value>
+        <s:Subcode>
+          <s:Value xmlns:e="urn:example:errors">e:Validation</s:Value>
+          <s:Subcode><s:Value xmlns:e="urn:example:errors2">e:Serial</s:Value></s:Subcode>
+        </s:Subcode>
+      </s:Code>
+      <s:Reason>
+        <s:Text xml:lang="en">Unknown serial</s:Text>
+        <s:Text xml:lang="ro">Serie necunoscută</s:Text>
+      </s:Reason>
+      <s:Node>urn:example:node</s:Node>
+      <s:Role>http://www.w3.org/2003/05/soap-envelope/role/ultimateReceiver</s:Role>
+      <s:Detail><UnknownMeter xmlns="urn:example:errors">A-1</UnknownMeter></s:Detail>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>

@@ -5,6 +5,8 @@ Package {
     version: "0.0.1"
     toolchain: "0.0.28"
     caps: []
+    // Tests read fixtures/.
+    test_caps: [.Fs]
     deps: [Dep { name: "xml", source: .Blood }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

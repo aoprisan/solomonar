@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope">
+  <Header>
+    <t:Trace xmlns:t="urn:example:trace" xmlns:e="http://www.w3.org/2003/05/soap-envelope" e:mustUnderstand="true">7</t:Trace>
+  </Header>
+  <Body>
+    <GetMeterReply xmlns="urn:example:meters"><Serial>țeavă</Serial></GetMeterReply>
+  </Body>
+</Envelope>
