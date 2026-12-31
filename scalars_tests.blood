@@ -1,0 +1,98 @@
+namespace solomonar
+
+priv fn reads<T: Scalar + std.Eq>(good: [(str, T)], bad: [str]) -> bool {
+    for (text, want) in good {
+        for spelled in ["$text", "\r\n\t $text "] {
+            let .Some(got) = Scalar.from_xsd<T>(spelled) else { return false }
+            if got != want { return false }
+        }
+    }
+    for text in bad { if Scalar.from_xsd<T>(text).is_some() { return false } }
+    true
+}
+
+priv fn moment(text: str) -> DateTime { Scalar.from_xsd<DateTime>(text) ?? { assert false; DateTime.from_timestamp(std.time.Timestamp { ns: 0 }) } }
+
+priv fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse(text) ?? { assert false; decimal.Decimal.ZERO } }
+
+priv fn b64(bytes: [u8]) -> Base64 { Base64 { bytes: bytes.to_vec() } }
+
+test "booleans" {
+    assert reads<bool>([("true", true), ("1", true), ("false", false), ("0", false)], ["", "TRUE", "yes", "2", "true false", "\u{a0}true"])
+}
+
+test "integers keep to their range" {
+    assert reads<i8>([("-128", -128), ("127", 127), ("+007", 7), ("-0", 0)], ["128", "-129", "", "-", "+", "1.0", "1e2", "1 2", "0x1", "--1", "\u{663}"])
+    assert reads<i16>([("-32768", -32768), ("32767", 32767)], ["32768", "-32769"])
+    assert reads<i32>([("-2147483648", -2147483648), ("2147483647", 2147483647)], ["2147483648", "-2147483649"])
+    assert reads<i64>([("-9223372036854775808", std.i64.MIN), ("9223372036854775807", std.i64.MAX)], ["9223372036854775808", "-9223372036854775809", "99999999999999999999999"])
+    assert reads<u8>([("255", 255), ("-0", 0), ("+1", 1)], ["256", "-1"])
+    assert reads<u16>([("65535", 65535)], ["65536"])
+    assert reads<u32>([("4294967295", 4294967295)], ["4294967296"])
+    assert reads<u64>([("18446744073709551615", std.u64.MAX), ("00000000000000000000000001", 1)], ["18446744073709551616"])
+}
+
+test "a decimal that does not fit is refused, not rounded" {
+    assert reads<decimal.Decimal>([("12.50", dec("12.5")), ("-.5", dec("-0.5")), ("+5.", dec("5")), ("0", dec("0"))],
+        ["", ".", "-", "1e5", "1,5", "NaN", "INF", "1.2.3", "0.12345678901234567890123456789", "99999999999999999999999999999999"])
+    // Trailing zeros say how precise a reading is, so they survive.
+    assert Scalar.to_xsd(Scalar.from_xsd<decimal.Decimal>("12.50") ?? dec("0"))? == "12.50"
+}
+
+test "strings keep their white space" {
+    assert Scalar.from_xsd<str>(" a\n") == .Some(" a\n") && Scalar.from_xsd<str>("") == .Some("")
+}
+
+test "base64 may be wrapped but not malformed" {
+    assert reads<Base64>([("", b64([])), ("AAEC/w==", b64([0, 1, 2, 255])), ("AA\r\n EC\t/w = =", b64([0, 1, 2, 255]))], ["AAE", "AAEC/w", "AA-_", "AAEC/x==", "A===", "====", "AA==AA=="])
+    assert Scalar.to_xsd(b64([0, 1, 2, 255]))? == "AAEC/w=="
+}
+
+test "dates, with and without an offset" {
+    for text in ["2024-02-29", "0001-01-01Z", "9999-12-31+14:00", "2026-01-01-05:30"] {
+        assert Scalar.to_xsd(Scalar.from_xsd<Date>(text) ?? { assert false; return })? == text
+    }
+    assert reads<Date>([], ["", "2023-02-29", "2026-13-01", "2026-00-01", "2026-01-00", "0000-01-01", "26-01-01", "2026-1-1", "2026-01-01T00:00:00",
+        "2026-01-01+14:01", "2026-01-01+1:00", "2026-01-01+01:60", "2026-01-01z", "2026-01-01+", "12026-01-01", "-2026-01-01"])
+}
+
+test "a time without an offset is not a time in UTC" {
+    let local = moment("2026-03-29T03:30:00")
+    let utc = moment("2026-03-29T03:30:00Z")
+    assert local.offset is .None && local.to_timestamp() is .None && local != utc
+    assert utc.offset == .Some(Offset { minutes: 0 }) && moment("2026-03-29T03:30:00-00:00") == utc
+    // The same instant, but not the same thing said.
+    let east = moment("2026-03-29T06:30:00+03:00")
+    assert east != utc && east.to_timestamp() == utc.to_timestamp()
+}
+
+test "date times are read and written exactly" {
+    for text in ["2026-03-29T03:30:00", "2026-03-29T23:59:59.000000001Z", "2026-03-29T00:00:00.25-14:00", "1969-12-31T23:59:59.5Z"] {
+        assert Scalar.to_xsd(moment(text))? == text
+    }
+    assert moment("2026-12-31T24:00:00Z") == moment("2027-01-01T00:00:00Z")
+    assert moment("2026-03-29T03:30:00.12000000000000") == moment("2026-03-29T03:30:00.12")
+    assert reads<DateTime>([], ["", "2026-03-29", "2026-03-29 03:30:00", "2026-03-29t03:30:00", "2026-03-29T3:30:00", "2026-03-29T03:30", "2026-03-29T24:00:01",
+        "2026-03-29T25:00:00", "2026-03-29T03:60:00", "2026-03-29T03:30:60", "2026-03-29T03:30:00.", "2026-03-29T03:30:00.0000000001", "2026-03-29T03:30:00+0300",
+        "2026-03-29T03:30:00Zjunk", "9999-12-31T24:00:00"])
+}
+
+test "instants" {
+    // From `date -u -d 2026-03-29T00:30:00.25Z +%s`.
+    assert moment("2026-03-29T03:30:00.25+03:00").to_timestamp() == .Some(std.time.Timestamp { ns: 1_774_744_200_250_000_000 })
+    assert moment("1969-12-31T23:59:59.5Z").to_timestamp() == .Some(std.time.Timestamp { ns: -500_000_000 })
+    assert moment("0001-01-01T00:00:00Z").to_timestamp() is .None && moment("9999-01-01T00:00:00Z").to_timestamp() is .None
+    verify.property(seed: 45, trials: 500) { mut t =>
+        let at = std.time.Timestamp { ns: t.draw<i64>() / 2 }
+        let text = Scalar.to_xsd(DateTime.from_timestamp(at)) ?? { return false }
+        moment(text).to_timestamp() == .Some(at)
+    }
+}
+
+test "a date that does not exist is not written" {
+    let date = std.time.Date { year: 2026, month: 2, day: 30 }
+    assert (try Scalar.to_xsd(Date { date, offset: .None })) == .Err(.Date)
+    let far = std.time.Date { year: 10_000, month: 1, day: 1 }
+    assert (try Scalar.to_xsd(Date { date: far, offset: .None })) == .Err(.Date)
+    assert "${Date { date, offset: .None }}" == "(invalid date)"
+}

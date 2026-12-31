@@ -89,6 +89,30 @@ No real server has confirmed these; the messages in `fixtures/synthetic/` are ha
   amplification, one huge text) each ended within half a second and 81 MB of memory.
 - Not checked: validation against the official SOAP schemas, and any real server.
 
+## Choices made in M3
+
+- **Blood refuses an impl for every type with a trait** (`blanket_impl`). So each scalar has a four-line
+  `Xml` impl, and a caller's own enumeration needs `Scalar` plus the same four lines.
+- `Option<R>` has no `Eq` when `R` is a refinement type, hence the small `Offset` struct.
+- `decimal.Decimal.parse` accepts `1e5` and rounds what does not fit. xs:decimal has no exponent, and a
+  reading must not change silently, so `Scalar` checks the characters and uses `parse_exact`.
+- Narrower than the schema types: years 0001 to 9999, nine decimals of a second, decimals of 28-29
+  digits. Anything beyond is a `BadValue`, never a rounded value.
+- `DateTime` without an offset is not UTC: `to_timestamp` returns `None` for it.
+- Children are read in schema order (`xs:sequence`), and leftovers are errors. `Cursor.skip_rest` is
+  for types open to extension. Unknown attributes are ignored, `xsi:type` among them.
+- `BadValue` carries the path and the schema type, not the text, which may be personal data.
+- Not there yet: xs:float, xs:double, xs:time, xs:duration, xs:QName, xs:hexBinary and `xs:all`. Add one
+  when an endpoint needs it.
+
+## How scalars and codecs were checked
+
+Against libxml2's schema validator: 1.2 million generated texts of 13 scalar types and 60,000 generated
+`GetMeterReply` messages. Apart from the limits above, two differences are libxml2's own (it takes
+base64 text such as `-`, and refuses dates with white space around them), and two are leniencies of
+ours: `xsi:nil="false"` on an element that is not nillable, and white space inside a nil element.
+Everything written back was valid, and booleans, numbers and base64 kept their value.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

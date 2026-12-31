@@ -6,8 +6,9 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** M2. It reads and writes SOAP 1.1 and 1.2 envelopes and reads faults, tested on hand-written
-messages only. Typed bodies and HTTP calls do not exist yet. Blood is pre-alpha and its TLS is unaudited.
+**Status:** M3. It reads and writes SOAP 1.1 and 1.2 envelopes, reads faults, and turns message bodies
+into typed values with hand-written codecs (`getmeter_tests.blood` shows one operation). It has seen
+hand-written messages only, and HTTP calls do not exist yet.
 
 ## Working on it
 

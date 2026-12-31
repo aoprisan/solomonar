@@ -53,8 +53,8 @@ test "characters xml cannot carry are refused, not dropped" {
     for (bad, at) in [("a\u{0}", 1u64), ("\u{1f}", 0), ("ab\u{fffe}", 2), ("\u{ffff}", 0)] {
         let w = Writer.new()
         w.start("", "a")
-        assert (try w.text(bad)) == .Err(UnwritableText { at })
-        assert (try w.attr("", "k", bad)) == .Err(UnwritableText { at })
+        assert (try w.text(bad)) == .Err(.Text { at })
+        assert (try w.attr("", "k", bad)) == .Err(.Text { at })
         w.end()
         assert written(move w) == "<a/>"
     }

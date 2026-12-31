@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<S:Envelope xmlns:S="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns2="urn:example:meters" xmlns:i="http://www.w3.org/2001/XMLSchema-instance">
+  <S:Body>
+    <ns2:GetMeterReply active="1">
+      <ns2:Serial>A-1 &lt;north&gt;</ns2:Serial>
+      <ns2:Installed>2019-02-28</ns2:Installed>
+      <ns2:Model i:nil="1"></ns2:Model>
+      <ns2:Reading unit="kWh">
+        <ns2:At>2026-03-29T03:30:00.250+03:00</ns2:At>
+        <ns2:Value> 0012.50 </ns2:Value>
+        <ns2:Quality>Measured</ns2:Quality>
+      </ns2:Reading>
+      <ns2:Reading>
+        <ns2:At>2026-03-29T04:30:00</ns2:At>
+        <ns2:Value>-.5</ns2:Value>
+        <ns2:Quality>Estimated</ns2:Quality>
+      </ns2:Reading>
+      <ns2:Seal>
+        AAEC
+        /w==
+      </ns2:Seal>
+    </ns2:GetMeterReply>
+  </S:Body>
+</S:Envelope>

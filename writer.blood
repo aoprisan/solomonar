@@ -1,10 +1,15 @@
 /// Writes XML elements by expanded name, declaring namespaces as they are needed.
 namespace solomonar
 
-/// A value that XML 1.0 cannot carry in any form, such as U+0000 or U+FFFE. `xml.escape_text`
-/// would drop it silently and send something else than was asked.
+/// Data that cannot be sent as it is.
 @derive(Copy, Eq, Show)
-pub struct UnwritableText { pub at: u64 }
+pub enum EncodeError {
+    /// A character XML 1.0 has no way to carry, such as U+0000 or U+FFFE. `xml.escape_text` would drop
+    /// it silently and send something else than was asked.
+    Text { at: u64 }
+    /// A date that does not exist or has no four-digit year.
+    Date
+}
 
 /// Calls out of order (an attribute after content, an `end` too many) and names that are not XML
 /// names are mistakes in the calling code, not in its data, so they trap.
@@ -44,7 +49,7 @@ pub fn Writer.start_prefixed(mut w: Writer, prefix: str, uri: str, local: str) {
 }
 
 /// Adds an attribute to the element just opened.
-pub fn Writer.attr(mut w: Writer, uri: str, local: str, value: str) fails { UnwritableText } {
+pub fn Writer.attr(mut w: Writer, uri: str, local: str, value: str) fails { EncodeError } {
     check_writable(value)?
     assert w.in_tag && is_ncname(local)
     let prefix = ""
@@ -63,7 +68,7 @@ pub fn Writer.attr(mut w: Writer, uri: str, local: str, value: str) fails { Unwr
     w.out.push_byte('"')
 }
 
-pub fn Writer.text(mut w: Writer, value: str) fails { UnwritableText } {
+pub fn Writer.text(mut w: Writer, value: str) fails { EncodeError } {
     check_writable(value)?
     assert !w.open.is_empty()
     if value == "" { return }
@@ -164,12 +169,12 @@ priv fn xml_name_byte(b: u8) -> NameByte {
     if (b >= '0' && b <= '9') || b == '-' || b == '.' { .Later } else { .Never }
 }
 
-priv fn check_writable(value: str) fails { UnwritableText } {
+priv fn check_writable(value: str) fails { EncodeError } {
     let b = std.bytes.of_str(value)
     for i in 0..b.len() {
         let c = b[i]
         // U+FFFE and U+FFFF are EF BF BE and EF BF BF.
         let last_two = c == 0xEF && b[i + 1] == 0xBF && b[i + 2] >= 0xBE
-        if (c < 0x20 && !is_space(c)) || last_two { fail UnwritableText { at: i } }
+        if (c < 0x20 && !is_space(c)) || last_two { fail EncodeError.Text { at: i } }
     }
 }

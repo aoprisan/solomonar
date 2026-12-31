@@ -7,6 +7,6 @@ Package {
     caps: []
     // Tests read fixtures/.
     test_caps: [.Fs]
-    deps: [Dep { name: "xml", source: .Blood }]
+    deps: [Dep { name: "xml", source: .Blood }, Dep { name: "decimal", source: .Blood }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }
