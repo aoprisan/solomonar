@@ -332,13 +332,15 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
     g.inside.push(name.clone())
     let all = elements_of(g, f, ns, at, "name final block", [])?
+    let (loose, strict) = ([p.role is .Loose for p in all].contains(true), [!(p.role is .Loose || p.role is .Attr) for p in all].contains(true))
+    if loose && strict { fail Refused { why: "$at: `all` next to other elements is not supported" } }
     let choices: u64 = 0
     // Attributes last: where one shares its name with an element, it is the one to get another.
     for attrs in [false, true] {
         for p in all {
             if (p.role is .Attr) != attrs { continue }
             let (field, code, own) = match p.role {
-                .Child => write_field(mut g, p, name, ns, mut sample)?
+                .Child | .Loose => write_field(mut g, p, name, ns, mut sample)?
                 .Choice => {
                     choices += 1
                     write_choice(mut g, p, name, ns, choices, mut sample)?
@@ -356,12 +358,13 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     g.samples.push(sample)
     set_traits(mut g, name, traits)
     let body = if fields == "" { "{}" } else { "{\n$fields}" }
-    g.out.push("\n@derive(${derived(traits)}Show, solomonar.Xml)\n@solomonar.Xml(ns: ${quoted(ns)?})\npub struct $name $body\n")
+    g.out.push("\n@derive(${derived(traits)}Show, solomonar.Xml)\n@solomonar.Xml(ns: ${quoted(ns)?}${if loose { ", any_order: true" } else { "" }})\npub struct $name $body\n")
     traits
 }
 
 @derive(Copy)
-priv enum Role { Child, Choice, Attr, Text }
+/// `Loose` is a `Child` that may come in any order with the others.
+priv enum Role { Child, Loose, Choice, Attr, Text }
 
 /// What a `@derive` starts with.
 priv fn derived(traits: Traits) -> str { match traits { .CopyAndEq => "Copy, Eq, ", .OnlyEq => "Eq, ", .Neither => "" } }
@@ -403,7 +406,7 @@ priv fn elements_of(g: Gen, f: solomonar.Fragment, ns: str, at: str, known: str,
     }
     for s in inside {
         match s.name.local {
-            "sequence" | "group" | "choice" => add_elements(g, mut out, s, ns, at, 0)?
+            "sequence" | "all" | "group" | "choice" => add_elements(g, mut out, s, ns, at, 0)?
             "attribute" | "attributeGroup" => add_attributes(g, mut out, s, at, 0)?
             other => fail Refused { why: "$at: `$other` is not supported" }
         }
@@ -431,6 +434,15 @@ priv fn add_elements(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, ns: str,
     }
     if f.name.local == "choice" {
         out.push(Part { xml: f.clone(), ns: ns.clone(), of: at.clone(), role: .Choice })
+        return
+    }
+    if f.name.local == "all" {
+        let e = open(f)?
+        only(e, "", at)?
+        for p in parts(e, at)? {
+            if p.name.local != "element" { fail Refused { why: "$at: `${p.name.local}` in an `all` is not supported" } }
+            out.push(Part { xml: p.clone(), ns: ns.clone(), of: at.clone(), role: .Loose })
+        }
         return
     }
     if f.name.local != "sequence" { fail Refused { why: "$at: `${f.name.local}` is not supported" } }

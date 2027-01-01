@@ -43,7 +43,7 @@
       </xs:element>
       <xs:element name="Track" type="p:Box"/>
       <xs:element name="ParcelRefused">
-        <xs:complexType><xs:sequence><xs:element name="Reason" type="xs:string"/><xs:element name="Allowed" type="p:Weight" minOccurs="0"/></xs:sequence></xs:complexType>
+        <xs:complexType><xs:all><xs:element name="Reason" type="xs:string"/><xs:element name="Allowed" type="p:Weight" minOccurs="0"/></xs:all></xs:complexType>
       </xs:element>
       <xs:element name="Parcel">
         <xs:complexType>

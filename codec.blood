@@ -81,7 +81,11 @@ priv struct Level {
     priv attrs: Vec<Attr>
     priv nil: bool
     priv nil_handled: bool
+    /// While an arranged copy of this element is read: where to go on after it.
+    priv after: Option<After>
 }
+
+priv struct After { priv r: Reader, priv source: str }
 
 priv enum Ahead {
     Unread
@@ -195,6 +199,57 @@ pub fn Cursor.text(mut c: Cursor) -> str fails { DecodeError } {
 pub fn Cursor.scalar<T: Scalar>(mut c: Cursor) -> T fails { DecodeError } {
     let text = c.text()?
     T.from_xsd(text) ?? { fail .BadValue { path: path_of(c), expected: T.xsd_name() } }
+}
+
+/// Puts the children of the element that the cursor is in into the order of `names`, each a namespace and a name. For
+/// an `xs:all`, whose elements may come in any order. To be called before anything in the element is read.
+pub fn Cursor.arrange(mut c: Cursor, names: [(str, str)]) fails { DecodeError } {
+    let whole = Xml.read_xml<Fragment>(mut c)?
+    let sorted = Fragment { name: whole.name.clone(), xml: arranged(whole, names) catch { error => fail .Xml { error } } }
+    let r = sorted.reader()
+    let _ = r.next() catch { error => fail .Xml { error } }
+    let here = c.levels.len() - 1
+    c.levels[here].after = .Some(After { r: std.mem.replace(mut c.r, move r), source: std.mem.replace(mut c.source, sorted.xml.clone()) })
+    c.ahead = .Unread
+}
+
+/// `f` with its children in the order of `names`, and any others after them. Its text goes first.
+priv fn arranged(f: Fragment, names: [(str, str)]) -> str fails { XmlError } {
+    let r = f.reader()
+    let _ = r.next()?
+    let out = std.bytes.Bytes.new()
+    out.push_str(f.xml[..r.tag_to])
+    let children: Vec<(Name, u64, u64)> = []
+    let (depth, from): (u64, u64) = (1, 0)
+    let child = f.name.clone()
+    while depth > 0 {
+        match r.next()? {
+            .Event { event: .Start { name, .. } } => {
+                if depth == 1 {
+                    child = name.clone()
+                    from = r.tag_from
+                }
+                depth += 1
+            }
+            .Event { event: .End { .. } } => {
+                depth -= 1
+                if depth == 1 { children.push((child.clone(), from, r.tag_to)) }
+            }
+            .Event { event: .Text { text } } => if depth == 1 { xml.escape_text(mut out, text) }
+            .Eof | .NeedMore => fail .Empty
+        }
+    }
+    if children.is_empty() { return f.xml.clone() }
+    for (uri, local) in names {
+        for (name, a, b) in children { if name.is_named(uri, local) { out.push_str(f.xml[a..b]) } }
+    }
+    for (name, a, b) in children {
+        let known = false
+        for (uri, local) in names { known = known || name.is_named(uri, local) }
+        if !known { out.push_str(f.xml[a..b]) }
+    }
+    out.push_str(f.xml[r.tag_from..])
+    std.text.from_utf8_lossy(out)
 }
 
 /// Drops the children not read yet, for a type that is open to extension (`xs:any`).
@@ -333,11 +388,17 @@ priv fn read_child<T: Xml>(mut c: Cursor, label: str) -> T fails { DecodeError }
             nil = Scalar.from_xsd<bool>(a.value) ?? { fail .BadValue { path: path_to(c, "$label/@nil"), expected: "xs:boolean" } }
         }
     }
-    c.levels.push(Level { label: label.clone(), attrs: attrs.clone(), nil, nil_handled: false })
+    c.levels.push(Level { label: label.clone(), attrs: attrs.clone(), nil, nil_handled: false, after: .None })
     let value = T.read_xml(mut c)?
     look_ahead(mut c)?
     if c.ahead is .Child { name, .. } { fail .UnexpectedElement { path: path_of(c), name: name.clone() } }
-    c.levels.truncate(c.levels.len() - 1)
+    let here = c.levels.len() - 1
+    if std.mem.replace(mut c.levels[here].after, .None) is .Some(after) {
+        let After { r, source } = move after
+        c.r = r
+        c.source = source
+    }
+    c.levels.truncate(here)
     c.ahead = .Unread
     value
 }
