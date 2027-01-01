@@ -36,7 +36,7 @@ test "the written client and the written handlers, over loopback" {
                 assert (try client.track(e, client.Track { choice: .Empty(false) })) is .Err(.Fault { fault, .. }) && fault.message() == "nothing to track"
                 let weight = client.Weight { value: ninety_nine, unit: .Kg, value_attr: .None }
                 let parcel = client.SendParcel { address: [], weight, remark: .None, password: .None, lang: .None, choice: .LockerId(1), others: [] }
-                assert (try client.send_parcel(e, parcel)) is .Err(.Fault { status: 400, fault }) && (try fault.detail_as<client.ParcelRefused>()) is .Ok(.Some(r)) && r.reason == "99 for lena"
+                assert (try client.send_parcel(e, parcel)) is .Err(.Fault { status: 500, fault }) && (try fault.detail_as<client.ParcelRefused>()) is .Ok(.Some(r)) && r.reason == "99 for lena"
                 // The WSDL asks for no login, and the layer does.
                 assert (try client.track(at(port, "/parcels"), client.Track { choice: .Empty(true) })) is .Err(.NotSoap { status: 401, .. })
             }

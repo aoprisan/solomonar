@@ -3,7 +3,7 @@
 A SOAP 1.1 and 1.2 server. It finds the operation, checks the message and writes replies and faults; the
 operations are yours, and may use files, the network or a database.
 
-It is new: of clients made by others, only zeep has called it yet. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
+It is new: of clients made by others, zeep and Apache CXF have called it. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
 
 Blood cannot fetch it from Git as a dependency, because it depends on the package at the root of this repository. Use it in
 a workspace next to a clone of solomonar, [as shown here](../tools/wsdl2blood/README.md#a-service-of-your-own).
@@ -125,4 +125,6 @@ Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and
 | too many wrong passwords for the user, with Basic | 429 |
 | no login, or a wrong, old or repeated one, with a token | fault with a code of WS-Security, such as `FailedAuthentication` |
 
-Faults have the status 500, but 400 for a `Sender` or a login in SOAP 1.2, as the specifications say.
+Every fault has the status 500. SOAP 1.2 says 400 for the sender's mistakes, but Apache CXF gives its caller only the status
+then, and by its source so does Microsoft's WCF client. So a 500 in a log may be the client's mistake: the code of the fault
+says whose it was.

@@ -44,10 +44,9 @@ test "a reading from a file, in both versions" {
                         save(file, "A&1 1235.75\n")
                         assert ask(port, v, "A&1") is .Ok(r) && "${r.value}" == "1235.75"
 
-                        let status: u16 = if v is .V11 { 500 } else { 400 }
-                        assert ask(port, v, "Z<9") is .Err(.Fault { status: s, fault }) && s == status && fault.kind() is .Sender
+                        assert ask(port, v, "Z<9") is .Err(.Fault { status: 500, fault }) && fault.kind() is .Sender
                             && fault.message() == "no such meter" && (try fault.detail_as<UnknownMeter>()) == .Ok(.Some(UnknownMeter { serial: "Z<9" }))
-                        assert ask(port, v, "A&1", "urn:example:other") is .Err(.Fault { status: s, fault }) && s == status && fault.kind() is .Sender
+                        assert ask(port, v, "A&1", "urn:example:other") is .Err(.Fault { status: 500, fault }) && fault.kind() is .Sender
 
                         std.sys.Fs.remove(file) catch { _ => assert false }
                         // And the caller does not learn which file it was.

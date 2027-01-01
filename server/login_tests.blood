@@ -105,7 +105,7 @@ test "a password as text" {
         for (from, to) in [("ana", "eva"), ("r&amp;d", "r"), ("r&amp;d &lt;\u{219}i&gt;", "")] {
             assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, from, to)}"))) == WRONG_TOKEN
         }
-        assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, "ana", "eva")}"), .V12)) == "400 V12 FailedAuthentication: wrong user name or password"
+        assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, "ana", "eva")}"), .V12)) == "500 V12 FailedAuthentication: wrong user name or password"
         assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, "ana", "broken")}"))) == "500 V11 Server: logins cannot be checked now"
         for (inner, why) in [(TEXT, "no Timestamp"), (STAMP, "no UsernameToken"), ("$STAMP${std.text.replace(TEXT, "<Username>", "<Username>ana</Username><Username>")}", "more than one Username in UsernameToken")] {
             assert outcome(asking("text", token(inner))) == "500 V11 InvalidSecurity: $why"
