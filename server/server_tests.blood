@@ -1,0 +1,91 @@
+/// Over real connections on loopback, called by solomonar's client.
+namespace solomonar.server
+
+/// Waits until two are inside at once, which one thread alone would never see.
+priv layer Meeting(both: std.sync.Latch): Operations {
+    fn offered() -> Vec<Operation> { [Operation { name: "Echo", request: solomonar.Message.element<Echo>() }] }
+    fn perform(call: Call) -> Done fails { Refusal } {
+        let asked = call.read<Echo>()?
+        if asked.text == "wait" {
+            both.count_down()
+            if !both.wait_timeout(std.time.seconds(10)) { fail refuse(.Receiver, "alone") }
+        }
+        call.reply(asked)?
+    }
+}
+
+priv layer Loop: http.HostLookup { fn resolve(_host: str) -> Vec<str> { ["127.0.0.1"] } }
+
+priv layer Live = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, std.tasks.PoolTasks, tls.Unaudited, Loop }
+
+priv const PLAIN: http.ClientReactorConfig = http.ClientReactorConfig { allow_private_ips: true, allow_http: true }
+
+priv fn echo(port: u16, text: str, path: str = "/echo", limits: solomonar.Limits = solomonar.Limits {}) -> Result<Echo, solomonar.CallError>
+    needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let e = solomonar.Endpoint { url: "http://127.0.0.1:$port$path", version: .V12, timeout: http.ClientTimeout { total_ms: 20_000 }, limits }
+    try solomonar.call<Echo, Echo>(e, "", Echo { text: text.clone() })
+}
+
+/// Runs `ask` with the port of a server that stops afterwards.
+@inline
+priv fn with_server(move settings: Settings, ask: u16 -> ())
+    needs { Operations, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServeError } {
+    let (server, handle) = bind(move settings)?
+    defer handle.release()
+    let port = handle.port()
+    let asked = scope {
+        let asking = fork {
+            ask(port)
+            handle.shutdown()
+        }
+        Server.run(move server) catch { _ => assert false }
+        std.tasks.Task.join(move asking)
+    }
+    assert asked is .Ok(_)
+}
+
+test "operations that wait do not hold each other up" {
+    provide { Live, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(2)) } {
+        with_server(Settings { port: 0, path: "/echo", workers: 3 }) { port =>
+            let (one, two) = scope {
+                let other = fork { echo(port, "wait").is_ok() }
+                let one = echo(port, "wait").is_ok()
+                (one, std.tasks.Task.join(move other))
+            }
+            assert one && two is .Ok(true)
+        }?
+    }
+}
+
+test "what HTTP itself refuses" {
+    provide { Live, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(1)) } {
+        with_server(Settings { port: 0, path: "/echo", limits: solomonar.Limits { max_bytes: 5_000 } }) { port =>
+            assert echo(port, "a") is .Ok(_)
+            for p in ["/", "/echo/", "/other"] { assert echo(port, "a", p) is .Err(.NotSoap { status: 404, .. }) }
+            assert echo(port, "a".repeat(6_000)) is .Err(.NotSoap { status: 413, .. })
+            let got = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/echo")) catch { _ => { assert false; return } }
+            assert got.status == 405 && got.header("Allow") is .Some(a) && a.contains("POST")
+        }?
+    }
+}
+
+test "settings that cannot be" {
+    provide { Live, Meeting(std.sync.Latch.new(1)) } {
+        let refused: Option<ServeError> = try {
+            let (server, handle) = bind(Settings { port: 0, path: "echo" })?
+            handle.release()
+            Server.run(move server)?
+            .None
+        } catch { e => .Some(e) }
+        assert refused == .Some(.BadPath)
+        for workers in [0u64, 1_000_000] {
+            let refused: Option<ServeError> = try {
+                let (server, handle) = bind(Settings { port: 0, path: "/echo", workers })?
+                handle.release()
+                Server.run(move server)?
+                .None
+            } catch { e => .Some(e) }
+            assert refused is .Some(.BadWorkers { .. })
+        }
+    }
+}

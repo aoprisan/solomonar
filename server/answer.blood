@@ -1,0 +1,163 @@
+/// From a request to a `Call`, and from what the operation says to a reply. Nothing here does I/O, and nothing that a
+/// client sends may trap, as that would end the program.
+namespace solomonar.server
+
+/// What matters of an HTTP request.
+priv struct Received {
+    content_type: str
+    soap_action: Option<str>
+    body: Vec<u8>
+}
+
+priv struct Reply {
+    status: u16
+    content_type: str
+    body: Vec<u8>
+}
+
+@derive(Copy)
+priv enum FaultCode { Sender, Receiver, VersionMismatch, MustUnderstand }
+
+/// The call that `r` asks for, or the reply that says why there is none.
+priv fn find_call(offered: [Operation], r: Received, limits: solomonar.Limits) -> Call fails { Reply } {
+    // Known before the envelope is read, so that a fault can say what is wrong with that too.
+    let v: solomonar.SoapVersion = match media_type(r.content_type) {
+        "text/xml" => .V11
+        "application/soap+xml" => .V12
+        _ => fail unsupported()
+    }
+    let e = open_envelope(r, v, limits)?
+    if e.version != v { fail unsupported() }
+    let items = match e.body { .Content { items } => items.clone(), .Fault { .. } => fail fault(v, .Sender, "a fault is no request") }
+    if items.len() != 1 { fail fault(v, .Sender, "one element is needed in the Body") }
+    let named = [o.clone() for o in offered if o.request == items[0].name]
+    if named.is_empty() { fail fault(v, .Sender, "no operation takes `${items[0].name.local}`") }
+    let spoken = [o.clone() for o in named if o.versions.contains(v)]
+    // In the version that the operation knows, which the caller may not.
+    if spoken.is_empty() { fail fault(other(v), .VersionMismatch, "the other SOAP version is needed") }
+    let fits = [o.clone() for o in spoken if action_fits(o.action, v, r)]
+    if fits.is_empty() { fail fault(v, .Sender, "the action is missing or not the operation's") }
+    // No operation can ask for a header yet.
+    if !e.not_understood([]).is_empty() { fail fault(v, .MustUnderstand, "a header is not understood") }
+    Call { operation: fits[0].name.clone(), version: v, request: items[0].clone() }
+}
+
+priv fn open_envelope(r: Received, v: solomonar.SoapVersion, limits: solomonar.Limits) -> solomonar.Envelope fails { Reply } {
+    if r.body.len() > limits.max_bytes { fail fault(v, .Sender, "the message is too large") }
+    let charset = std.text.ascii_lower_str(parameter(r.content_type, "charset") ?? "")
+    let converted = solomonar.to_utf8(r.body, charset)
+    if converted is .None && charset != "" && charset != "utf-8" && charset != "us-ascii" && r.body.any({ b => b >= 0x80 }) {
+        fail fault(v, .Sender, "the charset is not one that is read here")
+    }
+    let doc = converted ?? r.body.clone()
+    // Letters get longer in UTF-8, and the limit was for what came.
+    solomonar.read_envelope(doc, solomonar.Limits { max_bytes: std.num.max(limits.max_bytes, doc.len()), ..limits }) catch {
+        // SOAP 1.1 and 1.2 both want this code for an Envelope in an unknown namespace.
+        solomonar.EnvelopeError.UnknownVersion { .. } => fail fault(v, .VersionMismatch, "only SOAP 1.1 and 1.2 are spoken here")
+        e => fail fault(v, .Sender, "not a SOAP message: $e")
+    }
+}
+
+/// The element in the Body says which operation is meant; the action only has to agree. In 1.2 it may be left out.
+priv fn action_fits(action: str, v: solomonar.SoapVersion, r: Received) -> bool {
+    match v {
+        .V11 => r.soap_action is .Some(sent) && unquoted(std.text.trim(sent)) == action
+        .V12 => (parameter(r.content_type, "action") ?? action.clone()) == action
+    }
+}
+
+priv fn success(v: solomonar.SoapVersion, move done: Done) -> Reply {
+    let Done { body } = move done
+    soap(v, 200, move body)
+}
+
+priv fn refused(v: solomonar.SoapVersion, why: Refusal) -> Reply {
+    fault(v, match why.blame { .Sender => .Sender, .Receiver => .Receiver }, why.why, why.detail)
+}
+
+priv fn fault(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment> = .None) -> Reply {
+    // SOAP 1.1 has one status for every fault.
+    let status: u16 = if v is .V12 && code is .Sender { 400 } else { 500 }
+    let body = fault_envelope(v, code, why, detail) catch {
+        // The operation put something in it that XML cannot carry.
+        solomonar.EncodeError.Text { .. } | solomonar.EncodeError.Date | solomonar.EncodeError.Fragment => return plain(500, "the fault cannot be written\n")
+    }
+    soap(v, status, move body)
+}
+
+priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment>) -> Vec<u8> fails { solomonar.EncodeError } {
+    let ns = v.uri()
+    solomonar.write_envelope(v, { mut _w => }, { mut w =>
+        w.start(ns, "Fault")
+        // `soap` is what `write_envelope` calls the envelope's namespace.
+        match v {
+            .V11 => {
+                let name = match code { .Sender => "Client", .Receiver => "Server", .VersionMismatch => "VersionMismatch", .MustUnderstand => "MustUnderstand" }
+                w.field("", "faultcode", "soap:$name")?
+                w.field("", "faultstring", why)?
+                if detail is .Some(d) {
+                    w.start("", "detail")
+                    w.rest([d.clone()])?
+                    w.end()
+                }
+            }
+            .V12 => {
+                let name = match code { .Sender => "Sender", .Receiver => "Receiver", .VersionMismatch => "VersionMismatch", .MustUnderstand => "MustUnderstand" }
+                w.start(ns, "Code")
+                w.field(ns, "Value", "soap:$name")?
+                w.end()
+                w.start(ns, "Reason")
+                w.start(ns, "Text")
+                w.attr(solomonar.XML_NS, "lang", "en")?
+                w.text(why)?
+                w.end()
+                w.end()
+                if detail is .Some(d) {
+                    w.start(ns, "Detail")
+                    w.rest([d.clone()])?
+                    w.end()
+                }
+            }
+        }
+        w.end()
+    })?
+}
+
+priv fn other(v: solomonar.SoapVersion) -> solomonar.SoapVersion { match v { .V11 => .V12, .V12 => .V11 } }
+
+priv fn unsupported() -> Reply { plain(415, "text/xml with a SOAP 1.1 envelope or application/soap+xml with a SOAP 1.2 one is needed\n") }
+
+priv fn soap(v: solomonar.SoapVersion, status: u16, move body: Vec<u8>) -> Reply {
+    Reply { status, content_type: match v { .V11 => "text/xml; charset=utf-8", .V12 => "application/soap+xml; charset=utf-8" }, body }
+}
+
+priv fn plain(status: u16, text: str) -> Reply { Reply { status, content_type: "text/plain; charset=utf-8", body: std.bytes.of_str(text) } }
+
+/// A content type without its parameters, in lower case.
+priv fn media_type(content_type: str) -> str {
+    std.text.ascii_lower_str(std.text.trim(content_type[..content_type.find(";") ?? content_type.len()]))
+}
+
+/// A parameter of a content type. An action may well have a `;` between its quotes.
+priv fn parameter(content_type: str, name: str) -> Option<str> {
+    let bytes = std.bytes.of_str(content_type)
+    let from = content_type.find(";") ?? { return .None }
+    while from < bytes.len() {
+        // `from` is at a `;`. All the bytes compared are ASCII, so no letter is cut.
+        from += 1
+        let (end, quoted) = (from, false)
+        while end < bytes.len() && (quoted || bytes[end] != ';') {
+            if bytes[end] == '"' { quoted = !quoted }
+            end += 1
+        }
+        let part = content_type[from..end]
+        let at = part.find("=") ?? part.len()
+        if at < part.len() && std.text.ascii_lower_str(std.text.trim(part[..at])) == name { return .Some(unquoted(std.text.trim(part[at + 1..]))) }
+        from = end
+    }
+    .None
+}
+
+priv fn unquoted(text: str) -> str {
+    if text.len() >= 2 && text.starts_with("\"") && text.ends_with("\"") { text[1..text.len() - 1].clone() } else { text.clone() }
+}
