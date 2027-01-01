@@ -431,6 +431,10 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
   `basicConstraints=critical,CA:FALSE`.
 - **A `service` with a `default` still has to be provided** by whoever calls a function that needs it (compiler).
 
+- **Wrong passwords are counted by user**, as `http.RequestMeta` and `http.Request` have no address of the client (source of
+  Blood 0.0.30). A right password does not set the count back: next to a client that calls all the time, guesses would never
+  reach the limit (test). Of 1600 guesses over 32 connections, 20 were checked and 1580 got a 429 (run).
+
 ### Code for it from a WSDL
 
 - **`wsdl2blood --handlers` against the client that wsdl2blood writes** (test): `parcels.wsdl` and `valves.wsdl`, with one and

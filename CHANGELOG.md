@@ -4,7 +4,7 @@
 
 - Developed and tested with Blood 0.0.30, where it was 0.0.28.
 - [solomonar.server](server/README.md), a new package: a SOAP server whose operations can use files, the network or a
-  database, many at once. Logins with HTTP Basic or a UsernameToken, checked by the caller, with each nonce used once; limits; TLS 1.3;
+  database, many at once. Logins with HTTP Basic or a UsernameToken, checked by the caller, with each nonce used once; limits, also on wrong passwords; TLS 1.3;
   and a stop that lets running requests end. No real client has called it yet. [readings](examples/readings/README.md) is a
   small program on it.
 - `wsdl2blood --handlers` writes the code for a service of your own on it. Your functions are in

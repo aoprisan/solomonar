@@ -24,6 +24,9 @@ pub struct Settings {
     pub drain_ms: u64 = 10_000
     /// How many nonces of UsernameTokens are remembered, each for ten minutes. When there is no room, such logins fail.
     pub nonces: u64 = 100_000
+    /// How many wrong passwords a user may have in 15 minutes, counted from the first. After that the right one does not work
+    /// either until the time is over. What is being checked just then still is, so it can be up to `workers` more. 0 for no limit.
+    pub wrong_passwords: u64 = 20
     /// `max_bytes` also bounds what is read from the network.
     pub limits: solomonar.Limits = solomonar.Limits { max_bytes: 1_048_576 }
 }
@@ -81,8 +84,8 @@ pub fn Server.run(move s: Server)
         }
     }
     defer pool.release()
-    let Settings { nonces, limits, path, .. } = settings
-    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
+    let Settings { nonces, wrong_passwords, limits, path, .. } = settings
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
         scope {
             let working = fork { pool.run() }
             let failed: Option<ServeError> = try {
@@ -111,8 +114,8 @@ pub fn Server.run_on_signals(move s: Server, signals: std.sys.SignalWatcher)
         }
     }
     defer pool.release()
-    let Settings { nonces, limits, path, .. } = settings
-    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
+    let Settings { nonces, wrong_passwords, limits, path, .. } = settings
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
         scope {
             let working = fork { pool.run() }
             let failed: Option<ServeError> = try {
@@ -167,7 +170,7 @@ priv layer Unused = { http.SseHub.None, http.Ticker.None, http.PipeLane.None }
 priv fn misrouted(_: http.RouteConflict) -> ServeError { .BadPath }
 
 /// Runs on a worker, so an operation that waits holds up nobody else.
-priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operations, Logins, Nonces, std.sys.Clock } {
+priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operations, Logins, Nonces, Guesses, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let received = Received {
             content_type: req.header("content-type") ?? "",
@@ -175,20 +178,27 @@ priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operat
             authorization: req.header("authorization"),
             body: req.body_bytes().to_vec(),
         }
-        let Reply { status, content_type, body, challenge } = answer(received, limits)
+        let Reply { status, content_type, body, challenge, retry_s } = answer(received, limits)
         let bare = http.Response.bytes(status, move body)
         let response = if content_type == "" { bare } else { bare.with_content_type(content_type) }
-        .Reply(if challenge { response.with_header("WWW-Authenticate", "Basic realm=\"soap\", charset=\"UTF-8\"") } else { response })
+        .Reply(if challenge { response.with_header("WWW-Authenticate", "Basic realm=\"soap\", charset=\"UTF-8\"") }
+            else if retry_s > 0 { response.with_header("Retry-After", "$retry_s") }
+            else { response })
     }
 }
 
 /// The pure parts, with the login and the operation between them.
-priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operations, Logins, Nonces, std.sys.Clock } {
+priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operations, Logins, Nonces, Guesses, std.sys.Clock } {
     let now = std.sys.Clock.wall()
     let Admitted { call, presented } = find_call(Operations.offered(), r, limits, now) catch { reply => return reply }
     if presented is .Some(p) {
+        let wait = Guesses.wait(p.attempt.user, seconds(now))
+        if wait > 0 { return blocked(call, p.basic, wait) }
         let known = Logins.check(p.attempt) catch { Unavailable { .. } => return fault(call.version, .Receiver, "logins cannot be checked now") }
-        if !known { return if p.basic { challenge() } else { denied(call.version, WRONG) } }
+        if !known {
+            Guesses.wrong(p.attempt.user, seconds(now))
+            return if p.basic { challenge() } else { denied(call.version, WRONG) }
+        }
         if p.nonce is .Some(nonce) {
             match Nonces.take(nonce, seconds(now)) {
                 .First => {}
