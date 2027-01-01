@@ -22,18 +22,52 @@ pub fn send_parcel(endpoint: solomonar.Endpoint, request: SendParcel) -> Parcel
     solomonar.call<SendParcel, Parcel>(endpoint, "urn:example:Send", request)?
 }
 
-@derive(Copy, Eq, Show, solomonar.Xml)
+@derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
-pub struct Count {}
+pub struct CoolDepot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+    @solomonar.Xml(name: "Degrees") pub degrees: decimal.Decimal
+}
+
+/// A `Stop`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyStop {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels") Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Depot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+}
+
+/// A `Depot`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyDepot {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels", declared: true) Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Count {
+    @solomonar.Xml(name: "At") pub at: Option<AnyDepot>
+}
 
 impl solomonar.Message for Count {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Count" } }
 }
 
-@derive(Copy, Eq, Show, solomonar.Xml)
+@derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
 pub struct Counted {
     @solomonar.Xml(name: "Total") pub total: i32
+    @solomonar.Xml(name: "Stop") pub stop: Vec<AnyStop>
 }
 
 impl solomonar.Message for Counted {

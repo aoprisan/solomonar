@@ -100,6 +100,7 @@ priv fn at(port: u16, path: str) -> solomonar.Endpoint {
 test "the written client and the written stand-in, over loopback" {
     provide { Real, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, allow_http: true }) } {
         let one = decimal.Decimal.parse("1")?
+        let depot = client.Depot { day: soapserver.value("2026-12-31")?, bay: 7, next: .None }
         let (listener, port) = soapserver.listen(0)?
         defer std.sys.Net.close_quiet(move listener)
         let stop = std.sync.Atomic.new(false)
@@ -112,8 +113,9 @@ test "the written client and the written stand-in, over loopback" {
             let track = client.Track { choice: .Empty(true) }
             assert (try client.track(at(port, "/ok"), track)) is .Ok(_)
             assert (try client.track(at(port, "/fault"), track)) is .Err(.Fault { fault, .. }) && fault.detail is .None
+            let cool = client.CoolDepot { day: depot.day, bay: 8, next: .Some(.Depot(depot.clone())), degrees: one }
             let headers = client.CountHeaders { session: client.Session { key: "k", until: .None }, origin: client.Origin { country: "RO" } }
-            assert (try client.count(at(port, "/ok"), headers, client.Count {})) is .Ok(a) && a.value.total == 1 && (try a.headers.find_as<client.Session>()) is .Ok(.Some(s)) && s.key == "Key"
+            assert (try client.count(at(port, "/ok"), headers, client.Count { at: .Some(.CoolDepot(cool)) })) is .Ok(a) && a.value.total == 1 && a.value.stop.len() == 1 && a.value.stop[0] is .CoolDepot(d) && d.bay == 1 && (try a.headers.find_as<client.Session>()) is .Ok(.Some(s)) && s.key == "Key"
             assert (try client.track(at(port, "/hang-up"), track)) is .Err(.Transport { sent: .Maybe, .. })
             stop.store(true, .Release)
             std.tasks.Task.join(move server)

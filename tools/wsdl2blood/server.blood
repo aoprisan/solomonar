@@ -110,7 +110,7 @@ priv fn write_samples(g: Gen, roots: [str], failing: Vec<str>) -> str {
             if s.owner != name { continue }
             let code = s.code.clone()
             for u in s.uses { code = std.text.replace(code, sample_call(u), if failing.contains(u) { "$u.sample()?" } else { "$u.sample()" }) }
-            let body = if code == "" { " $name {} " } else { "\n    $name {\n$code    }\n" }
+            let body = if s.whole { " $code " } else if code == "" { " $name {} " } else { "\n    $name {\n$code    }\n" }
             let fails = if failing.contains(name) { " fails { soapserver.Refusal }" } else { "" }
             out.push("\npriv fn $name.sample() -> $name$fails {$body}\n")
             for u in s.uses { if !needed.contains(u) { needed.push(u.clone()) } }

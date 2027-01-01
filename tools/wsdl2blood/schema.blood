@@ -33,13 +33,16 @@ priv struct Gen {
     priv inside: Vec<str>
     /// How to make the structs, for the replies of a server.
     priv samples: Vec<Sample>
+    /// The names of a complexType and of one that says it extends or restricts it.
+    priv kin: Vec<(solomonar.Name, solomonar.Name)>
     /// The structs of global elements, by name.
     priv elements: Vec<(str, solomonar.Name)>
 }
 
 /// The code of a struct's fields with a value in each, and the structs that these ask for.
 /// `endless` is for one that needs a struct around it, and so can only be made where that one leaves it out.
-priv struct Sample { priv owner: str, priv code: str, priv uses: Vec<str>, priv endless: bool }
+/// `whole` is for an enum, whose code is the value itself.
+priv struct Sample { priv owner: str, priv code: str, priv uses: Vec<str>, priv endless: bool, priv whole: bool = false }
 
 /// A declaration that has a Blood name, by a key of its own. `traits` is a guess until it is written,
 /// for a type that contains itself.
@@ -140,7 +143,33 @@ priv fn add_schema(mut g: Gen, f: solomonar.Fragment) fails { Refused } {
         if kind == "redefine" || kind == "override" { fail Refused { why: "schema `$uri`: `$kind` is not supported" } }
         if !" element attribute complexType simpleType group attributeGroup ".contains(" $kind ") { continue }
         let local = open(c)?.attr("", "name") ?? { fail Refused { why: "schema `$uri`: a $kind without a name" } }
+        if kind == "complexType" { if base_of(c, "schema `$uri`")? is .Some(base) { g.kin.push((base, solomonar.Name { uri: uri.clone(), local: local.clone() })) } }
         g.globals.push(Global { name: solomonar.Name { uri: uri.clone(), local }, kind, inner: inner.clone(), xml: c.clone() })
+    }
+}
+
+/// What a complexType extends or restricts, if it says so.
+priv fn base_of(f: solomonar.Fragment, at: str) -> Option<solomonar.Name> fails { Refused } {
+    for content in open(f)?.children {
+        if !content.name.is_named(XSD, "complexContent") && !content.name.is_named(XSD, "simpleContent") { continue }
+        for how in open(content)?.children {
+            if how.name.is_named(XSD, "annotation") { continue }
+            if open(how)?.attr("", "base") is .Some(base) { return .Some(resolve(how, base, at)?) }
+        }
+    }
+    .None
+}
+
+/// The types that extend `name`, and those that extend these.
+priv fn heirs(g: Gen, name: solomonar.Name) -> Vec<solomonar.Name> {
+    let out: Vec<solomonar.Name> = []
+    let before = name.clone()
+    let next: u64 = 0
+    loop {
+        for (base, kin) in g.kin { if base == before && !out.contains(kin) { out.push(kin.clone()) } }
+        if next == out.len() { return out }
+        before = out[next].clone()
+        next += 1
     }
 }
 
@@ -248,6 +277,14 @@ priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
     let t = find(g, "complexType", name, at)?
     if holds_anything(t.xml, at)? { return anything()? }
+    let heirs = heirs(g, name)
+    if heirs.is_empty() { complex_type(mut g, t, at)? } else { any_of(mut g, t, heirs, at)? }
+}
+
+/// The struct for the complexType `t`.
+priv fn complex_type(mut g: Gen, t: Global, at: str) -> BloodType fails { Refused } {
+    let name = t.name.clone()
+    let key = "type ${name.uri} ${name.local}"
     match claim(mut g, key, pascal(name.local)?, at)? {
         .Err(done) => struct_type(done.name, done.traits)
         .Ok(fresh) => {
@@ -255,6 +292,50 @@ priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails
             struct_type(fresh, traits)
         }
     }
+}
+
+/// The enum for `t` and the types that may take its place in a message.
+priv fn any_of(mut g: Gen, t: Global, heirs: [solomonar.Name], at: str) -> BloodType fails { Refused } {
+    let fresh = match claim(mut g, "any ${t.name.uri} ${t.name.local}", "Any${pascal(t.name.local)?}", at)? { .Err(done) => return struct_type(done.name, done.traits), .Ok(n) => n.clone() }
+    g.inside.push(fresh.clone())
+    let sample = Sample { owner: fresh.clone(), code: "", uses: [], endless: true, whole: true }
+    let (body, left_out) = ("", "")
+    let traits: Traits = .CopyAndEq
+    let all: Vec<solomonar.Name> = [t.name.clone()]
+    for h in heirs { all.push(h.clone()) }
+    for name in all {
+        let x = find(g, "complexType", name, at)?
+        if solomonar.Scalar.from_xsd<bool>(open(x.xml)?.attr("", "abstract") ?? "false") == .Some(true) { continue }
+        if name.uri == "" { fail Refused { why: "$at: the type `${name.local}` is in no namespace, and others extend it or it extends others" } }
+        let own = name == t.name
+        // A type given up half way leaves nothing behind.
+        let before = g.clone()
+        let kind = match (try complex_type(mut g, x, name.local)) {
+            .Ok(kind) => kind.clone()
+            .Err(refused) => {
+                if own { fail refused.clone() }
+                g = move before
+                left_out.push("/// Not read: `${one_line(name.local)}`, as ${one_line(refused.why)}.\n")
+                continue
+            }
+        }
+        traits = both(traits, kind.traits)
+        body.push("    @solomonar.Xml(name: ${quoted(name.local)?}, ns: ${quoted(name.uri)?}${if own { ", declared: true" } else { "" }}) ${kind.name} { value: ${kind.name} }\n")
+        let again = g.inside.contains(kind.name)
+        for s in g.samples { if s.owner == kind.name && s.endless { again = true } }
+        // The first that ends, or else the first.
+        if sample.uses.is_empty() || sample.endless && !again {
+            sample.code = ".${kind.name}(${kind.sample})"
+            sample.uses = [kind.name.clone()]
+            sample.endless = again
+        }
+    }
+    if body == "" { fail Refused { why: "$at: no type that can be sent stands for the abstract `${t.name.local}`${if left_out == "" { "" } else { ". ${one_line(std.text.replace(left_out, "///", ""))}" }}" } }
+    g.inside.truncate(g.inside.len() - 1)
+    g.samples.push(sample)
+    set_traits(mut g, fresh, traits)
+    g.out.push("\n/// A `${one_line(t.name.local)}`, or a type that extends it, as `xsi:type` says.\n$left_out@derive(${derived(traits)}Show, solomonar.Xml)\npub enum $fresh {\n$body}\n")
+    struct_type(fresh, traits)
 }
 
 priv fn scalar_type(known: str) -> BloodType {

@@ -201,7 +201,8 @@ priv fn enum_refusal(header: Vec<std.meta.AttrArg>, variants: Vec<(str, Vec<std.
 test "an enum that is no enumeration does not compile" {
     assert enum_refusal([], [("A", [], []), ("B", [str_attr("text", "b")], [])]) == "derived | derived"
     let fields = "A: a value of an enumeration is just text, so it has no fields"
-    assert enum_refusal([], [("A", [], [a_str()])]) == "$fields | $fields"
+    assert enum_refusal([], [("A", [], [a_str()])]).starts_with("$fields | A: say which namespace the type is in")
+    assert enum_refusal([], [("B", [], []), ("A", [], [a_str()])]) == "$fields | $fields"
     assert enum_refusal([], []) == ": an enumeration needs a value | : an enumeration needs a value"
     assert enum_refusal([], [("A", [], []), ("B", [str_attr("text", "A")], [])]).starts_with("B: `A` is already the text of `A`")
     assert enum_refusal([], [("A", [str_attr("text", " a")], [])]).starts_with("A: ` a` starts or ends")
@@ -479,4 +480,22 @@ test "what follows the known elements is kept" {
     let again = decode<Extended>(sent(x)?)?
     assert [f.name.clone() for f in again.others] == [f.name.clone() for f in x.others] && again.others[0].open()?.text == "t" && again.others[2].open()?.attr(XSI_NS, "nil") == .Some("true")
     assert opened("text") == .Err(.UnexpectedText { path: "Extended" })
+}
+
+test "an enum of types that cannot be told apart does not compile" {
+    let plain = std.meta.AttrArg { key: "declared", value: .Bool { value: true } }
+    let cases: Vec<(Vec<std.meta.AttrArg>, Vec<(str, Vec<std.meta.AttrArg>, Vec<std.meta.Field>)>, str)> = [
+        ([an_ns()], [("A", [plain.clone()], [a_str()]), ("B", [str_attr("ns", "urn:b")], [a_str()])], "derived"),
+        ([an_ns()], [("A", [], [a_str()]), ("B", [], [])], "B: a variant has one field, its type"),
+        ([an_ns()], [("A", [], [a_str(), of_b()])], "A: a variant has one field, its type"),
+        ([an_ns()], [("A", [plain.clone()], [a_str()]), ("B", [plain.clone()], [a_str()])], "B: only one type can be the declared one"),
+        ([an_ns()], [("A", [], [a_str()]), ("B", [str_attr("name", "A")], [a_str()])], "B: `A` is there twice"),
+        ([an_ns()], [("A", [], [a_str()]), ("B", [str_attr("name", "A"), str_attr("ns", "urn:b")], [a_str()])], "derived"),
+        ([an_ns()], [("A", [str_attr("name", "a b")], [a_str()])], "A: `a b` is not an XML name"),
+        ([an_ns()], [("A", [as_attr()], [a_str()])], "A: `attr` does not belong on a type"),
+        ([an_ns(), plain.clone()], [("A", [], [a_str()])], ": `declared` does not belong on an enum of types"),
+    ]
+    for (header, variants, want) in cases {
+        assert enum_refusal(header, variants).ends_with(" | $want")
+    }
 }

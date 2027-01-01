@@ -1,0 +1,77 @@
+/// Types that take the place of the one they extend, by `xsi:type`.
+namespace solomonar
+
+@derive(Copy, Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+pub struct Beast { pub legs: u8 }
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+pub struct Dragon {
+    pub legs: u8
+    @solomonar.Xml(ns: "urn:b") pub heads: Vec<AnyBeast>
+}
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+pub enum AnyBeast {
+    @solomonar.Xml(declared: true) Beast { value: Beast }
+    @solomonar.Xml(name: "dragon", ns: "urn:b") Dragon { value: Dragon }
+}
+
+/// As for an abstract type, which has to be said.
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:b")
+pub enum Hidden { Beast(Beast), Dragon(Dragon) }
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+pub struct Lair {
+    pub guard: Option<Nillable<AnyBeast>>
+    pub beasts: Vec<AnyBeast>
+    pub hidden: Option<Hidden>
+}
+
+impl Message for Lair { fn element() -> Name { Name { uri: "urn:a", local: "Lair" } } }
+
+priv fn lair(inside: str) -> Result<Lair, DecodeError> {
+    try decode<Lair>(Fragment { name: Lair.element(), xml: "<Lair xmlns=\"urn:a\" xmlns:b=\"urn:b\" xmlns:a=\"urn:a\" xmlns:i=\"$XSI_NS\">$inside</Lair>" })
+}
+
+test "xsi:type chooses" {
+    let legs = "<legs>2</legs>"
+    let plain: AnyBeast = .Beast { value: Beast { legs: 2 } }
+    let dragon: AnyBeast = .Dragon { value: Dragon { legs: 2, heads: [] } }
+    for (attrs, want) in [("", plain.clone()), ("i:type=\"Beast\"", plain.clone()), ("i:type=\" a:Beast \"", plain.clone()), ("i:type=\"b:dragon\"", dragon.clone()), ("xmlns:x=\"urn:b\" i:type=\"x:dragon\"", dragon.clone())] {
+        assert lair("<beasts $attrs>$legs</beasts>") is .Ok(l) && l.beasts == [want.clone()]
+        assert lair("<guard $attrs>$legs</guard>") is .Ok(l) && l.guard == .Some(.Value(want.clone()))
+    }
+    for attrs in ["i:type=\"dragon\"", "i:type=\"b:Beast\"", "i:type=\"Dragon\"", "i:type=\"gone:Beast\"", "i:type=\"\"", "i:type=\":Beast\"", "i:type=\"a:b:Beast\""] {
+        assert lair("<beasts $attrs>$legs</beasts>") == .Err(.BadValue { path: "Lair/beasts[1]/@type", expected: "Beast|dragon" })
+    }
+    assert lair("<hidden>$legs</hidden>") == .Err(.BadValue { path: "Lair/hidden/@type", expected: "Beast|Dragon" })
+    assert lair("<hidden i:type=\"b:Beast\">$legs</hidden>") is .Ok(l) && l.hidden == .Some(.Beast(Beast { legs: 2 }))
+    assert lair("<guard i:nil=\"1\" i:type=\"b:dragon\"/>") is .Ok(l) && l.guard == .Some(.Nil)
+    // What the type does not have is an error as ever.
+    assert lair("<beasts>$legs<b:heads>$legs</b:heads></beasts>") is .Err(.UnexpectedElement { .. })
+}
+
+priv fn a_beast(mut t: std.Tape, depth: u64) -> AnyBeast {
+    if depth == 0 || t.pick(2) == 0 { return .Beast { value: Beast { legs: t.draw<u8>() } } }
+    .Dragon { value: Dragon { legs: t.draw<u8>(), heads: [a_beast(mut t, depth - 1) for _ in 0..t.pick(3)] } }
+}
+
+priv fn lair_bytes(x: Lair) -> Vec<u8> fails { EncodeError } {
+    let w = Writer.new()
+    encode(x, mut w)?
+    Writer.into_bytes(move w)
+}
+
+test "types come back as they went, inside each other too" {
+    verify.property(seed: 82, trials: 300) { mut t =>
+        let hidden: Option<Hidden> = match t.pick(3) { 0 => .None, 1 => .Some(.Beast(Beast { legs: 1 })), _ => .Some(.Dragon(Dragon { legs: 9, heads: [a_beast(mut t, 2)] })) }
+        let x = Lair { guard: if t.pick(2) == 0 { .Some(.Nil) } else { .Some(.Value(a_beast(mut t, 2))) }, beasts: [a_beast(mut t, 3) for _ in 0..t.pick(4)], hidden }
+        let .Ok(doc) = (try lair_bytes(x)) else { return false }
+        (try open_document(doc, Limits {})) is .Ok(root) && root.name == Lair.element() && (try decode<Lair>(Fragment { name: Lair.element(), xml: std.text.from_utf8_lossy(doc) })) == .Ok(x)
+    }
+}

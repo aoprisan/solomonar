@@ -177,7 +177,8 @@ test "a type has the elements of those it extends, first" {
         if !got.contains(c) { std.test.assert_eq_str(got, c, "") }
         assert got.contains("        a: 1,\n        r#in: CIn.sample(),\n        b: \"b\",\n") && got.contains("@derive(Copy, Eq, Show, solomonar.Xml)\n@solomonar.Xml(ns: \"urn:example:meters\")\npub struct A {")
         // Only the types that are used are written.
-        assert !got.contains("struct B {")
+        let got = sample("<xs:element name=\"c\" type=\"m:C\"/>", others)?
+        assert got.contains(" pub c: C\n") && !got.contains("struct A {") && !got.contains("struct B {")
     }
 }
 
@@ -412,6 +413,41 @@ test "the operations and why not" {
         assert list(std.bytes.of_str(std.text.replace(w, "operation name=\"ReadMeter\"", "operation name=\"ping\"")), [])?.ends_with("2 of 2 operations can be written.\nNot all of these at once: two operations would be called `ping`\n")
         assert list(std.bytes.of_str(std.text.replace(w, "\"Ping\"", "\"Pi&#10;ng\"")), [])?.contains("\nPi ng: no, ")
         assert (try list(std.bytes.of_str("<a/>"), [])) is .Err(_) && (try run(["--list"])) is .Err(u) && u.why.starts_with("usage")
+    }
+}
+
+/// A complexType that extends another by an `xs:int` of this name.
+priv fn heir(name: str, base: str, own: str, attrs: str = "") -> str { "<xs:complexType name=\"$name\"$attrs>${extends(base, "<xs:sequence>$own</xs:sequence>")[16..]}" }
+
+test "types that stand for others" {
+    provide { std.sys.SystemFs } {
+        let base = "<xs:complexType name=\"A\"><xs:sequence><xs:element name=\"a\" type=\"xs:int\"/></xs:sequence></xs:complexType>"
+        let x = "<xs:element name=\"x\" type=\"xs:int\"/>"
+        let top = "<xs:element name=\"top\" type=\"m:A\"/>"
+        // One that cannot be written is left out, with all that it brought along.
+        let got = sample(top, "$base${heir("B", "m:A", "<xs:element name=\"in\" type=\"m:Only\"/><xs:element name=\"q\" type=\"xs:QName\"/>")}${heir("C", "m:B", x)}${heir("D", "m:A", x)}<xs:complexType name=\"Only\"><xs:sequence>$x</xs:sequence></xs:complexType>")?
+        let want = "/// A `A`, or a type that extends it, as `xsi:type` says.\n/// Not read: `B`, as B/q: xs:QName is not supported.\n/// Not read: `C`, as B/q: xs:QName is not supported.\n@derive(Copy, Eq, Show, solomonar.Xml)\npub enum AnyA {\n    @solomonar.Xml(name: \"A\", ns: \"urn:example:meters\", declared: true) A { value: A }\n    @solomonar.Xml(name: \"D\", ns: \"urn:example:meters\") D { value: D }\n}\n"
+        if !got.contains(want) { std.test.assert_eq_str(got, want, "") }
+        assert got.contains(" pub top: AnyA\n") && got.contains("        top: AnyA.sample(),\n") && got.contains("fn AnyA.sample() -> AnyA { .A(A.sample()) }") && !got.contains("struct Only") && !got.contains("D.sample()")
+        // An abstract one is not among them, and there has to be another.
+        let hidden = std.text.replace(base, "name=\"A\"", "name=\"A\" abstract=\"true\"")
+        assert sample(top, "$hidden${heir("B", "m:A", x, " abstract=\"1\"")}${heir("C", "m:B", "")}")?.contains("pub enum AnyA {\n    @solomonar.Xml(name: \"C\", ns: \"urn:example:meters\") C { value: C }\n}\n")
+        for (others, why) in [(hidden.clone(), "`abstract=\"true\"`"), ("$hidden${heir("B", "m:A", x, " abstract=\"true\"")}", "no type that can be sent stands for the abstract `A`"), ("$hidden${heir("B", "m:A", "$x$x")}", "stands for the abstract `A`. Not read: `B`, as B: two of its parts would be called `x`"), ("${std.text.replace(base, "xs:int", "xs:QName")}${heir("B", "m:A", x)}", "A/a: xs:QName is not supported")] {
+            let said = refusal(meters()?, "<xs:element name=\"Ping\"><xs:complexType/>", "$others<xs:element name=\"Ping\"><xs:complexType><xs:sequence>$top</xs:sequence></xs:complexType>")
+            if !said.contains(why) || said.contains("QName") && said.contains("abstract") { std.test.assert_eq_str(others, said, why) }
+        }
+        // No prefix can say that a type is in no namespace.
+        let nowhere = std.text.replace("<xs:schema>$base${heir("B", "A", x)}<xs:element name=\"N\" type=\"A\"/></xs:schema>", "m:", "")
+        let w = std.text.replace(meters()?, "<wsdl:types>", "<wsdl:types>$nowhere")
+        assert refusal(w, "<xs:complexType/>", "<xs:complexType><xs:sequence><xs:element ref=\"N\"/></xs:sequence></xs:complexType>").contains("the type `A` is in no namespace")
+        // Samples end: by way of the type itself, or of another that does.
+        let again = "<xs:element name=\"again\" type=\"m:A\"/>"
+        let tree = sample(top, "$hidden${heir("B", "m:A", again)}${heir("C", "m:A", x)}")?
+        assert tree.contains("fn AnyA.sample() -> AnyA { .C(C.sample()) }") && !tree.contains("fn B.sample()")
+        let list = sample(top, "${std.text.replace(base, "</xs:sequence>", "${std.text.replace(again, "/>", " minOccurs=\"0\"/>")}</xs:sequence>")}${heir("B", "m:A", x)}")?
+        assert list.contains("        again: .None,\n") && list.contains("fn AnyA.sample() -> AnyA { .A(A.sample()) }")
+        // Circles are no reason to go on for ever.
+        assert refusal(meters()?, "<xs:element name=\"Ping\"><xs:complexType/>", "${heir("A", "m:B", x)}${heir("B", "m:A", x)}<xs:element name=\"Ping\"><xs:complexType><xs:sequence>$top</xs:sequence></xs:complexType>").contains("extends itself")
     }
 }
 
