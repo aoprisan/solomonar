@@ -35,6 +35,8 @@ pub struct XmlAttrs {
     pub text: bool = false
     /// On a field: one of several elements, as the field's `Choice` says.
     pub choice: bool = false
+    /// On the struct: its elements may come in any order, as in an `xs:all`. They are written in the order of the fields.
+    pub any_order: bool = false
 }
 
 /// The keys of `@solomonar.Choice(..)`.
@@ -96,9 +98,12 @@ priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
         fail refuse("", "say which namespace the elements are in: `@solomonar.Xml(ns: \"...\")`, or `ns: \"\"` for none")
     }
     let ns = std.meta.attr_str(header, "ns", "")?
+    let any_order = std.meta.attr_bool(header, "any_order")?
     let parts: Vec<Part> = []
     for f in fields {
+        if std.meta.has_attr(f.attrs, "any_order")? { fail refuse(f.name, "`any_order` belongs on the struct") }
         let part = plan_part(s, f, ns)?
+        if any_order && (part.place == .Choice || part.place == .Text) { fail refuse(f.name, "elements in any order are all fields of their own") }
         for p in parts {
             if p.place == .Text && part.place != .Attr || part.place == .Text && p.place != .Attr {
                 fail refuse(f.name, "next to the element's own text, there can only be attributes")
@@ -139,7 +144,7 @@ priv fn derive_write(mut b: std.meta.Builder, parts: [Part]) -> std.meta.Expr {
     std.meta.block_stmts(mut b, stmts)
 }
 
-priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]) -> std.meta.Expr {
+priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part], any_order: bool) -> std.meta.Expr {
     let c = std.meta.param(mut b, 0)
     let inits: Vec<std.meta.FieldInit> = []
     for p in parts {
@@ -158,7 +163,14 @@ priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]
         }
         inits.push(std.meta.FieldInit { name: p.field.name.clone(), value })
     }
-    std.meta.quote_record(mut b, target, inits)
+    let record = std.meta.quote_record(mut b, target, inits)
+    if !any_order { return record }
+    let names: Vec<std.meta.Expr> = []
+    for p in parts {
+        let (uri, local) = (p.uri.clone(), p.local.clone())
+        names.push(quote { ($uri, $local) })
+    }
+    std.meta.block_tail(mut b, [quote { Cursor.arrange(mut $c, [..$names])? }], record)
 }
 
 @budget(max_steps: 4000000)
@@ -180,7 +192,7 @@ pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
         }
         let parts = plan_parts(s)?
         let write = derive_write(mut b, parts)
-        let read = derive_read(mut b, s.target, parts)
+        let read = derive_read(mut b, s.target, parts, std.meta.attr_bool(std.meta.def_attrs(s, s.target), "any_order")?)
         std.meta.emit(b, [
             std.meta.ImplFn { name: "write_xml", overflow: .Default, body: write },
             std.meta.ImplFn { name: "read_xml", overflow: .Default, body: read },

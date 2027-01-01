@@ -238,7 +238,9 @@ test "what is not understood is refused by name" {
             (DAY, "name=\"D\u{103}y\" type=\"xs:date\"", "outside ASCII"),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"0\"", "maxOccurs=\"0\""),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"many\"", "maxOccurs=\"many\" is not a number"),
-            ("<xs:complexType/>", "<xs:complexType><xs:all/></xs:complexType>", "Ping: `all` is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:all><xs:any/></xs:all></xs:complexType>", "Ping: `any` in an `all` is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:all minOccurs=\"0\"/></xs:complexType>", "Ping: `minOccurs=\"0\"` is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:element name=\"b\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "Ping: `all` next to other elements is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>", "Ping: `any`"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence maxOccurs=\"2\"/></xs:complexType>", "`maxOccurs=\"2\"`"),
             ("<xs:complexType/>", extends("m:Gone", ""), "Ping: complexType `Gone`"),
@@ -334,6 +336,13 @@ test "the sample of a choice ends if it can" {
         assert got.contains("        pair: .None,\n") && got.contains("        choice: [.Left(Tree.sample())],\n") && got.contains("    /// Not checked: 1 to 2 times.\n    @solomonar.Xml(choice: true) pub choice: Vec<PairChoice>\n")
         let got = sample("<xs:choice minOccurs=\"0\"><xs:element name=\"a\" type=\"m:Ping2\"/></xs:choice>", "<xs:complexType name=\"Ping2\"><xs:choice minOccurs=\"0\"><xs:element name=\"a\" type=\"m:Ping2\"/></xs:choice></xs:complexType>")?
         assert got.contains("        choice: .Some(.A(Ping2.sample())),\n") && got.contains("        choice: .None,\n")
+    }
+}
+
+test "an `all` may have attributes" {
+    provide { std.sys.SystemFs } {
+        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:attribute name=\"b\" type=\"xs:int\"/></xs:complexType>")
+        assert generate(std.bytes.of_str(w), [], "a", ["Ping"])?.contains("any_order: true)\npub struct Ping {\n    @solomonar.Xml(name: \"a\") pub a: i32\n    @solomonar.Xml(name: \"b\", attr: true) pub b: Option<i32>\n}")
     }
 }
 

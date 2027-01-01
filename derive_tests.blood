@@ -125,6 +125,9 @@ test "what cannot be derived faithfully does not compile" {
     assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a")])]) == "b: `a` is already the name of `a`"
     // The same name as an attribute, or in another namespace, is another name.
     assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a"), as_attr()]), a_field("c", 0, [str_attr("name", "a"), str_attr("ns", "")])]) == "derived"
+    let loose = std.meta.AttrArg { key: "any_order", value: .Bool { value: true } }
+    assert derive_refusal([an_ns(), loose.clone()], [a_str(), a_field("b", 0, [as_attr()])]) == "derived" && derive_refusal([an_ns()], [a_field("b", 0, [loose.clone()])]) == "b: `any_order` belongs on the struct"
+    for of in [as_text(), std.meta.AttrArg { key: "choice", value: .Bool { value: true } }] { assert derive_refusal([an_ns(), loose.clone()], [a_field("t", 0, [of.clone()])]).starts_with("t: elements in any order") }
     for bad in ["", "a b", "p:a", "1a"] { assert derive_refusal([an_ns()], [a_field("b", 0, [str_attr("name", bad)])]) == "b: `$bad` is not an XML name" }
     assert derive_refusal([an_ns()], [a_field("b", 1, [as_attr()])]) == "b: an attribute occurs once, so it cannot be a `Vec`"
     assert derive_refusal([an_ns()], [of_b(), a_field("t", 0, [as_text()])]) == "derived" && derive_refusal([an_ns()], [a_field("t", 0, [as_text()]), of_b()]) == "derived"
@@ -411,4 +414,45 @@ test "random elements survive as fragments" {
         for i in 0..e.children.len() { if e.children[i].name != named.children[i].name || (try e.children[i].texts()) != (try named.children[i].texts()) { return false } }
         true
     }
+}
+
+@derive(Eq, Show, Xml)
+@Xml(ns: "urn:a", any_order: true)
+priv struct Loosely { first: u8, second: Option<Loosely2>, third: Option<Nillable<str>>, kept: Option<Fragment>, @Xml(attr: true) id: Option<str> }
+@derive(Copy, Eq, Show, Xml)
+@Xml(ns: "urn:b", any_order: true)
+priv struct Loosely2 { x: u8, y: u8 }
+@derive(Eq, Show, Xml)
+@Xml(ns: "urn:a")
+priv struct Around { before: u8, part: Vec<Loosely>, after: u8 }
+impl Message for Around { fn element() -> Name { Name { uri: "urn:a", local: "Around" } } }
+
+priv fn around(parts: str) -> Result<Around, DecodeError> {
+    try decode<Around>(Fragment { name: Around.element(), xml: "<Around xmlns=\"urn:a\" xmlns:b=\"urn:b\" xmlns:i=\"$XSI_NS\"><before>1</before>$parts<after>2</after></Around>" })
+}
+
+test "elements in any order" {
+    let second = "<second id=\"no\"><b:y>4</b:y> <b:x>3</b:x></second>"
+    let x = around("<part id=\"p\">\n<third>t</third>$second<kept b:t=\"b:T\"><u/></kept><first>1</first></part><part><first>5</first></part><part><third i:nil=\"1\"/><first>6</first></part>")?
+    assert x.before == 1 && x.after == 2 && x.part.len() == 3
+    assert x.part[0].first == 1 && x.part[0].second == .Some(Loosely2 { x: 3, y: 4 }) && x.part[0].third == .Some(.Value("t")) && x.part[0].id == .Some("p")
+    assert x.part[0].kept is .Some(k) && k.open()?.children.len() == 1 && k.xml.contains("xmlns:b=\"urn:b\"")
+    assert x.part[1].first == 5 && x.part[1].second is .None && x.part[2].third == .Some(.Nil)
+    // Written in the order of the fields.
+    let text = sent(Around { before: 0, part: [Loosely { first: 1, second: .Some(Loosely2 { x: 3, y: 4 }), third: .None, kept: .None, id: .None }], after: 0 })?.xml
+    assert text.contains("<first>1</first><second><x xmlns=\"urn:b\">3</x><y xmlns=\"urn:b\">4</y></second></part>")
+}
+
+test "what is wrong in any order" {
+    for same in ["<a/>", "<a k=\"1\"> </a>", "<a><b/><c/></a>"] { assert arranged(Fragment { name: Around.element(), xml: same.clone() }, [("", "b")])? == same }
+    assert around("<part/>") == .Err(.Missing { path: "Around/part[1]/first", found: .None })
+    assert around("<part><third/></part>") is .Err(.Missing { path, .. }) && path == "Around/part[1]/first"
+    assert around("<part><first>1</first><third/><first>1</first></part>") == .Err(.UnexpectedElement { path: "Around/part[1]", name: Name { uri: "urn:a", local: "first" } })
+    assert around("<part><other/><first>1</first></part>") == .Err(.UnexpectedElement { path: "Around/part[1]", name: Name { uri: "urn:a", local: "other" } })
+    assert around("<part><b:first>1</b:first></part>") is .Err(.Missing { .. })
+    assert around("<part><first>1</first>&amp;</part>") == .Err(.UnexpectedText { path: "Around/part[1]" })
+    assert around("<part>&amp;</part>") == .Err(.UnexpectedText { path: "Around/part[1]" })
+    assert around("<part i:nil=\"1\"/>") == .Err(.UnexpectedNil { path: "Around/part[1]" })
+    assert around("<part><first>x</first></part>") is .Err(.BadValue { path, .. }) && path == "Around/part[1]/first"
+    assert around("<part><first>1</first></part><part><second><b:x>1</b:x></second><first>1</first></part>") is .Err(.Missing { path, .. }) && path == "Around/part[2]/second/y"
 }

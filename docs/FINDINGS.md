@@ -316,6 +316,12 @@ its stand-in were valid by libxml2. The code for WSDLs read before is the same t
 **How it was checked:** the made-up parcels got three choices. libxml2 found requests and replies valid.
 Not checked: a real service with one.
 
+## Choices made for `xs:all`
+
+- **The element is put in order, then read as any other**, so the errors are the same. It costs one more copy of each
+  such element, and nothing for the others.
+- **Written in the order of the fields**, which an `xs:all` allows.
+
 ## Choices made for declared faults
 
 - **A type, not an error of its own.** A server may always give another fault, so `call` still fails with
