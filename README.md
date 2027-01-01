@@ -6,7 +6,7 @@ unrelated endpoints from one small runtime.
 In Romanian folklore the solomonar is a wandering scholar who carries a book of spells and rides
 the balaur, a dragon. Here the balaur is SOAP.
 
-**Status:** v0.1. All planned milestones are done; the API can still change in 0.x. `call` sends a
+**Status:** v0.2 ([changes](CHANGELOG.md)). The API can still change in 0.x. `call` sends a
 typed request over SOAP 1.1 or 1.2, with HTTP Basic or a WS-Security UsernameToken, and returns a typed
 reply or an error that says what went wrong and whether the server may have acted. It has worked
 against two real servers, both public test services: [numbers](examples/numbers/README.md) and
@@ -19,9 +19,8 @@ let endpoint = solomonar.Endpoint { url: "https://meters.example/soap", version:
 let reply = solomonar.call<GetMeter, GetMeterReply>(endpoint, "urn:GetMeter", request)?
 ```
 
-[wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL, or a server to
-try them against. By hand, most message
-types need only their names in XML:
+[wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL, or a server to try
+them against. By hand, most message types need only their names in XML:
 
 ```blood
 @derive(solomonar.Xml)
@@ -36,7 +35,36 @@ impl solomonar.Message for GetMeter {
 }
 ```
 
-The caller provides `http.Client`; `examples/vies` is a small complete program.
+The caller provides `http.Client`; [vies](examples/vies/main.blood) is a small complete program.
+
+## Using it
+
+In the `package.blood` of a program. Blood wants each package's access to the system allowed by name, also that of
+the HTTP client's own dependencies:
+
+```blood
+Package {
+    name: "app"
+    entry: "app.main"
+    toolchain: "0.0.28"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep {
+            name: "solomonar"
+            source: .Git { url: "https://github.com/aoprisan/solomonar.git", tag: "v0.2.0" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+```
+
+Then run `blood pkg lock`. Types with an `xs:decimal` also need `Dep { name: "decimal", source: .Blood }`.
 
 ## Working on it
 

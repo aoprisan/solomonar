@@ -1,0 +1,34 @@
+# Changes
+
+## 0.2.0
+
+The first version with a tag.
+
+**Library**
+
+- `call_with_header` sends a header block of the service's own, such as a login outside WS-Security.
+- `std.Redacted<str>` in messages, for passwords. One that a reply repeats is hidden in errors too.
+- `xs:double` and `xs:float`, as `f64` and `f32`.
+- `Unread`, for an element that may hold anything. What is in it is dropped.
+- A reply's `wsse:Security` header with only a Timestamp in it counts as understood, when the login is a
+  UsernameToken. Before, such a reply was an error. Any other content still is one.
+
+Nothing was taken out or renamed since 0.1.
+
+**Programs and tests**
+
+- [wsdl2blood](tools/wsdl2blood/README.md) writes the types and calls from a WSDL, or with `--server` a stand-in to try
+  them against.
+- [soapserver](tools/soapserver/README.md), a SOAP server for tests, with logins and bad behaviour.
+- GitHub runs the checks for every pull request.
+
+**Not done or not known**
+
+- No real service with a login has been called. Logins are checked by our own server, and WSS4J accepts them.
+- TLS 1.3 only, without client certificates, and Blood calls its own TLS unaudited. For TLS 1.2, or not to rely on it,
+  put a proxy on the same machine, as [numbers](examples/numbers/README.md) does.
+- rpc/encoded, MTOM, signatures, encryption and WS-Addressing are not supported.
+
+## 0.1.0
+
+Not tagged. SOAP 1.1 and 1.2 envelopes and faults, HTTP Basic and UsernameToken, and `@derive(solomonar.Xml)`.
