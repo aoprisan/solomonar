@@ -1,5 +1,5 @@
-/// XML Schema types as Blood types, for the few features solomonar's endpoints use: a sequence of
-/// elements that may be optional, nillable or repeated, the scalars, enumerations and other restrictions.
+/// XML Schema types as Blood types, for the features that services use most: sequences of elements that may be
+/// optional, nillable or repeated, attributes, the scalars, enumerations and other restrictions.
 /// Whatever else a schema says is refused by name.
 namespace wsdl2blood
 
@@ -16,7 +16,7 @@ pub struct Refused { pub why: str }
 /// A declaration at the top of a schema.
 priv struct Global {
     priv name: solomonar.Name
-    /// `element`, `complexType` or `simpleType`.
+    /// `element`, `attribute`, `complexType`, `simpleType`, `group` or `attributeGroup`.
     priv kind: str
     /// Of the elements inside it: the schema's namespace, or none if it is unqualified.
     priv inner: str
@@ -25,6 +25,8 @@ priv struct Global {
 
 priv struct Gen {
     priv globals: Vec<Global>
+    /// Whether some schema wants a namespace on all its attributes.
+    priv qualified_attributes: bool
     priv named: Vec<Named>
     priv out: str
     /// The structs being written, outermost first.
@@ -129,11 +131,12 @@ priv fn add_schema(mut g: Gen, f: solomonar.Fragment) fails { Refused } {
     only(e, "targetNamespace elementFormDefault attributeFormDefault version", "schema")?
     let uri = e.attr("", "targetNamespace") ?? ""
     let inner = if e.attr("", "elementFormDefault") == .Some("qualified") { uri.clone() } else { "" }
+    if e.attr("", "attributeFormDefault") == .Some("qualified") { g.qualified_attributes = true }
     for c in parts(e, "schema `$uri`")? {
         let kind = c.name.local.clone()
         // A missing import shows when something in it is used, and other unused things do no harm.
         if kind == "redefine" || kind == "override" { fail Refused { why: "schema `$uri`: `$kind` is not supported" } }
-        if kind != "element" && kind != "complexType" && kind != "simpleType" { continue }
+        if !" element attribute complexType simpleType group attributeGroup ".contains(" $kind ") { continue }
         let local = open(c)?.attr("", "name") ?? { fail Refused { why: "schema `$uri`: a $kind without a name" } }
         g.globals.push(Global { name: solomonar.Name { uri: uri.clone(), local }, kind, inner: inner.clone(), xml: c.clone() })
     }
@@ -175,6 +178,23 @@ priv fn scalar(local: str) -> Option<str> {
         "date" => .Some("solomonar.Date")
         "dateTime" => .Some("solomonar.DateTime")
         "base64Binary" => .Some("solomonar.Base64")
+        "nonNegativeInteger" => .Some("u64")
+        "anySimpleType" => .Some("str")
+        _ => .None
+    }
+}
+
+/// A value of each type that is left as text.
+priv fn text_sample(local: str) -> Option<str> {
+    match local {
+        "normalizedString" | "token" | "anyURI" | "Name" | "NCName" | "NMTOKEN" | "ID" | "IDREF" => .Some("")
+        "language" => .Some("en")
+        "time" => .Some("10:00:00")
+        "duration" => .Some("PT1H")
+        "gYear" => .Some("2026")
+        "gYearMonth" => .Some("2026-12")
+        "hexBinary" => .Some("00FF")
+        "positiveInteger" => .Some("1")
         _ => .None
     }
 }
@@ -209,8 +229,9 @@ priv fn holds_anything(f: solomonar.Fragment, at: str) -> bool fails { Refused }
 priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
     if name.uri == XSD {
         if name.local == "anyType" { return unread() }
+        if text_sample(name.local) is .Some(text) { return BloodType { name: "str", traits: .OnlyEq, unchecked: "that it is an xs:${name.local}", sample: if text == "" { "" } else { quoted(text)? } } }
         let known = scalar(name.local) ?? { fail Refused { why: "$at: xs:${name.local} is not supported" } }
-        return BloodType { traits: if known == "str" || known == "solomonar.Base64" { .OnlyEq } else { .CopyAndEq }, sample: sample_of(known), name: known, unchecked: "" }
+        return scalar_type(known)
     }
     let key = "type ${name.uri} ${name.local}"
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
@@ -223,6 +244,17 @@ priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails
             struct_type(fresh, traits)
         }
     }
+}
+
+priv fn scalar_type(known: str) -> BloodType {
+    BloodType { name: known.clone(), traits: if known == "str" || known == "solomonar.Base64" { .OnlyEq } else { .CopyAndEq }, unchecked: "", sample: sample_of(known) }
+}
+
+/// A type that is only text, as attributes need.
+priv fn text_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
+    if name.uri != XSD { let _ = find(g, "simpleType", name, at)? }
+    if name.is_named(XSD, "anyType") { fail Refused { why: "$at: xs:anyType holds more than text" } }
+    named_type(mut g, name, at)?
 }
 
 priv fn simple_type(mut g: Gen, f: solomonar.Fragment, key: str, wanted: str, at: str) -> BloodType fails { Refused } {
@@ -296,12 +328,21 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let traits: Traits = .CopyAndEq
     let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
     g.inside.push(name.clone())
-    for p in elements_of(g, f, ns, at, "name final block", [])? {
-        let (field, code, own) = write_field(mut g, p, name, ns, mut sample)?
-        if taken.contains(field) { fail Refused { why: "$at: two elements would be called `$field`" } }
-        taken.push(field)
-        fields.push(code)
-        traits = both(traits, own)
+    let all = elements_of(g, f, ns, at, "name final block", [])?
+    // Attributes last: where one shares its name with an element, it is the one to get another.
+    for attrs in [false, true] {
+        for p in all {
+            if (p.role is .Attr) != attrs { continue }
+            let (field, code, own) = match p.role {
+                .Child => write_field(mut g, p, name, ns, mut sample)?
+                .Attr => write_attribute(mut g, p, name, taken, mut sample)?
+                .Text => write_text(mut g, p, name, taken, mut sample)?
+            }
+            if taken.contains(field) { fail Refused { why: "$at: two of its parts would be called `$field`" } }
+            taken.push(field)
+            fields.push(code)
+            traits = both(traits, own)
+        }
     }
     g.inside.truncate(g.inside.len() - 1)
     g.samples.push(sample)
@@ -312,57 +353,214 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     traits
 }
 
-/// An element of a type, with the namespace it is in and the place of the type that declares it.
-priv struct Part { priv xml: solomonar.Fragment, priv ns: str, priv of: str }
+@derive(Copy)
+priv enum Role { Child, Attr, Text }
 
-/// The elements in the complexType `f`, those of the types that it extends first. `known` are the attributes that
+/// An element of a type, with the namespace it is in and the place of the type that declares it. Or an attribute, or
+/// the `extension` or `restriction` whose base says what the type's own text is.
+priv struct Part { priv xml: solomonar.Fragment, priv ns: str, priv of: str, priv role: Role }
+
+/// The elements in the complexType `f`, those of the types that it extends first, and the attributes. `known` are the attributes that
 /// `f` may have, `seen` the types on the way here.
 priv fn elements_of(g: Gen, f: solomonar.Fragment, ns: str, at: str, known: str, seen: [solomonar.Name]) -> Vec<Part> fails { Refused } {
     let out: Vec<Part> = []
     let e = open(f)?
     only(e, known, at)?
     let inside = parts(e, at)?
-    if inside.len() == 1 && inside[0].name.local == "complexContent" {
+    if inside.len() == 1 && (inside[0].name.local == "complexContent" || inside[0].name.local == "simpleContent") {
+        let what = inside[0].name.local.clone()
         let c = open(inside[0])?
         if (c.attr("", "mixed") ?? "false") != "false" { only(c, "", at)? }
         only(c, "mixed", at)?
         let how = parts(c, at)?
-        if how.len() != 1 || how[0].name.local != "extension" { fail Refused { why: "$at: only an extension is supported in `complexContent`" } }
+        if how.len() != 1 || how[0].name.local != "extension" { fail Refused { why: "$at: only an extension is supported in `$what`" } }
         let x = open(how[0])?
         only(x, "base", at)?
         let base = resolve(how[0], x.attr("", "base") ?? { fail Refused { why: "$at: it extends a type without a name" } }, at)?
-        for s in seen { if s == base { fail Refused { why: "$at: `${base.local}` extends itself" } } }
-        let before = [s.clone() for s in seen]
-        before.push(base.clone())
-        let b = find(g, "complexType", base, at)?
-        // An abstract type has no elements of its own in a message, but those built on it do.
-        out = elements_of(g, b.xml, b.inner, base.local, "name final block abstract", before)?
         inside = parts(x, at)?
+        if what == "simpleContent" && (base.uri == XSD || (try find(g, "simpleType", base, at)).is_ok()) {
+            out.push(Part { xml: how[0].clone(), ns: "", of: at.clone(), role: .Text })
+        } else {
+            for s in seen { if s == base { fail Refused { why: "$at: `${base.local}` extends itself" } } }
+            let before = [s.clone() for s in seen]
+            before.push(base.clone())
+            let b = find(g, "complexType", base, at)?
+            let text_only = [p.name.local == "simpleContent" for p in parts(open(b.xml)?, at)?]
+            if what == "simpleContent" && !text_only.contains(true) { fail Refused { why: "$at: `${x.attr("", "base") ?? ""}` is not only text" } }
+            // An abstract type has no elements of its own in a message, but those built on it do.
+            out = elements_of(g, b.xml, b.inner, base.local, "name final block abstract", before)?
+        }
     }
     for s in inside {
-        if s.name.local != "sequence" { fail Refused { why: "$at: `${s.name.local}` is not supported" } }
-        let seq = open(s)?
-        only(seq, "", at)?
-        for p in parts(seq, at)? {
-            if p.name.local != "element" { fail Refused { why: "$at: `${p.name.local}` is not supported" } }
-            out.push(Part { xml: p.clone(), ns: ns.clone(), of: at.clone() })
+        match s.name.local {
+            "sequence" | "group" => add_elements(g, mut out, s, ns, at, 0)?
+            "attribute" | "attributeGroup" => add_attributes(g, mut out, s, at, 0)?
+            other => fail Refused { why: "$at: `$other` is not supported" }
         }
     }
     out
+}
+
+/// Groups inside groups, which a schema must not make endless.
+priv const MAX_GROUPS: u64 = 20
+
+/// The group that `f` refers to.
+priv fn group(g: Gen, f: solomonar.Fragment, at: str, depth: u64) -> Global fails { Refused } {
+    let e = open(f)?
+    only(e, "ref", at)?
+    if depth == MAX_GROUPS { fail Refused { why: "$at: a `${f.name.local}` inside itself, or inside $MAX_GROUPS others" } }
+    find(g, f.name.local, resolve(f, e.attr("", "ref") ?? { fail Refused { why: "$at: a `${f.name.local}` without a name" } }, at)?, at)?
+}
+
+/// The elements of a sequence, and of the sequences and groups in it.
+priv fn add_elements(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, ns: str, at: str, depth: u64) fails { Refused } {
+    if f.name.local == "group" {
+        let found = group(g, f, at, depth)?
+        for s in parts(open(found.xml)?, at)? { add_elements(g, mut out, s, found.inner, at, depth + 1)? }
+        return
+    }
+    if f.name.local != "sequence" { fail Refused { why: "$at: `${f.name.local}` is not supported" } }
+    let seq = open(f)?
+    only(seq, "", at)?
+    for p in parts(seq, at)? {
+        if p.name.local == "element" { out.push(Part { xml: p.clone(), ns: ns.clone(), of: at.clone(), role: .Child }) } else { add_elements(g, mut out, p, ns, at, depth)? }
+    }
+}
+
+/// An attribute, or those of a group.
+priv fn add_attributes(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, at: str, depth: u64) fails { Refused } {
+    match f.name.local {
+        "attribute" => out.push(Part { xml: f.clone(), ns: "", of: at.clone(), role: .Attr })
+        "attributeGroup" => for a in parts(open(group(g, f, at, depth)?.xml)?, at)? { add_attributes(g, mut out, a, at, depth + 1)? }
+        other => fail Refused { why: "$at: `$other` is not supported" }
+    }
+}
+
+/// The name of an attribute's or a text's field, which an element or attribute may have already.
+priv fn free_field(taken: [str], first: str, second: str) -> str {
+    for t in taken { if t == first { return second.clone() } }
+    first.clone()
+}
+
+/// A value of `kind`, for a field called `local`.
+priv fn text_value(kind: BloodType, local: str) -> str fails { Refused } { if kind.name == "str" && kind.sample == "" { quoted(sample_text(local, kind.least, kind.most))? } else { kind.sample.clone() } }
+
+/// What a field's comment says is not checked.
+priv fn not_checked(what: str) -> str { if what == "" { "" } else { "    /// Not checked: ${one_line(what)}.\n" } }
+
+priv fn doubt(kind: BloodType) -> str { if kind.unchecked.contains("pattern") && kind.sample != A_GUID { " // Has to fit a pattern of the schema." } else { "" } }
+
+/// An attribute of a reference, or of the declaration that it refers to.
+priv fn own_or(here: solomonar.Element, declared: solomonar.Element, name: str) -> Option<str> {
+    if here.attr("", name) is .Some(v) { return .Some(v) }
+    declared.attr("", name)
+}
+
+/// `write_field` for an attribute.
+priv fn write_attribute(mut g: Gen, p: Part, owner: str, taken: [str], mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let (f, ns) = (p.xml.clone(), "")
+    let here = open(f)?
+    only(here, "name ref type use default fixed form", p.of)?
+    let e = here.clone()
+    let local = e.attr("", "name") ?? ""
+    if here.attr("", "ref") is .Some(r) {
+        let name = resolve(f, r, p.of)?
+        local = name.local.clone()
+        ns = name.uri.clone()
+        if name.is_named(solomonar.XML_NS, "lang") {
+            e = solomonar.Element { name: f.name.clone(), attrs: [], children: [], text: "" }
+        } else {
+            f = find(g, "attribute", name, p.of)?.xml.clone()
+            e = open(f)?
+            only(e, "name type default fixed", "@$local")?
+        }
+    }
+    let at = "${p.of}/@$local"
+    if local == "" { fail Refused { why: "${p.of}: an attribute without a name" } }
+    let form = here.attr("", "form") ?? if g.qualified_attributes && ns == "" { "qualified" } else { "unqualified" }
+    if form != "unqualified" { fail Refused { why: "$at: an attribute that is `$form` is not supported" } }
+    let inline = parts(e, at)?
+    let kind = if e.attr("", "type") is .Some(t) {
+        if !inline.is_empty() { fail Refused { why: "$at: `${inline[0].name.local}` is not supported" } }
+        text_type(mut g, resolve(f, t, at)?, at)?
+    } else if inline.is_empty() {
+        scalar_type("str")
+    } else if inline.len() == 1 && inline[0].name.local == "simpleType" {
+        simple_type(mut g, inline[0], "attribute $owner $local", "$owner ${pascal(local)?}", at)?
+    } else {
+        fail Refused { why: "$at: `${inline[0].name.local}` is not supported" }
+    }
+    let (ty, traits, value) = (kind.name.clone(), kind.traits, text_value(kind, local)?)
+    let notes = not_checked(kind.unchecked)
+    if own_or(here, e, "fixed") is .Some(only_value) {
+        value = if ty == "str" { quoted(only_value)? } else { "soapserver.value(${quoted(only_value)?})?" }
+        notes.push("    /// Always `${one_line(only_value)}`, which is not checked.\n")
+    }
+    if ty == "str" && is_secret(local)? {
+        value = "std.Redacted.new($value)"
+        ty = "std.Redacted<str>"
+        traits = .Neither
+    }
+    match here.attr("", "use") ?? "optional" {
+        "required" => {}
+        "optional" => {
+            if own_or(here, e, "default") is .Some(d) { notes.push("    /// Left out, it means `${one_line(d)}`.\n") }
+            ty = "Option<$ty>"
+            value = ".Some($value)"
+        }
+        other => fail Refused { why: "$at: `use=\"$other\"` is not supported" }
+    }
+    let field = free_field(taken, snake(local)?, snake("$local attr")?)
+    sample.code.push("        $field: $value,${doubt(kind)}\n")
+    let uri = if ns == "" { "" } else { ", ns: ${quoted(ns)?}" }
+    (field, "$notes    @solomonar.Xml(name: ${quoted(local)?}, attr: true$uri) pub $field: $ty\n", traits)
+}
+
+/// `write_field` for the text of the element itself.
+priv fn write_text(mut g: Gen, p: Part, owner: str, taken: [str], mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let base = open(p.xml)?.attr("", "base") ?? ""
+    let kind = text_type(mut g, resolve(p.xml, base, p.of)?, p.of)?
+    let field = free_field(taken, "value", "text")
+    let (ty, traits, value) = (kind.name.clone(), kind.traits, text_value(kind, "text")?)
+    if ty == "str" && is_secret(owner)? {
+        ty = "std.Redacted<str>"
+        value = "std.Redacted.new($value)"
+        traits = .Neither
+    }
+    sample.code.push("        $field: $value,${doubt(kind)}\n")
+    (field, "${not_checked(kind.unchecked)}    @solomonar.Xml(text: true) pub $field: $ty\n", traits)
 }
 
 /// A field's name, its lines of code, and what it can derive. `owner_ns` is the namespace that the struct `owner`
 /// says its elements are in.
 priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
     let (f, ns, inside) = (p.xml.clone(), p.ns.clone(), p.of.clone())
-    let e = open(f)?
-    let local = e.attr("", "name") ?? { fail Refused { why: "$inside: an element without a name of its own (`ref`) is not supported" } }
+    let here = open(f)?
+    let (e, inner, local) = (here.clone(), ns.clone(), here.attr("", "name") ?? "")
+    let wanted = "$owner ${if local == "" { "" } else { pascal(local)? }}"
+    // It begins with the struct that it is in, whose name is its own.
+    let key = "inline $wanted"
+    if here.attr("", "ref") is .Some(r) {
+        // It stands for an element at the top of a schema, in the namespace of that one.
+        only(here, "ref minOccurs maxOccurs", inside)?
+        let name = resolve(f, r, inside)?
+        let found = find(g, "element", name, inside)?
+        f = found.xml.clone()
+        inner = found.inner.clone()
+        ns = name.uri.clone()
+        local = name.local.clone()
+        e = open(f)?
+        wanted = local.clone()
+        key = "ref ${name.uri} ${name.local}"
+        only(e, "name type nillable", local)?
+    }
+    if local == "" { fail Refused { why: "$inside: an element without a name" } }
     let at = "$inside/$local"
-    only(e, "name type minOccurs maxOccurs nillable", at)?
-    let kind = type_of(mut g, f, e, ns, "$owner ${pascal(local)?}", at)?
+    only(here, "name ref type minOccurs maxOccurs nillable", at)?
+    let kind = type_of(mut g, f, e, inner, Inline { key, wanted }, at)?
     let ty = kind.name.clone()
     let traits = kind.traits
-    let value = if ty == "str" && kind.sample == "" { quoted(sample_text(local, kind.least, kind.most))? } else { kind.sample.clone() }
+    let value = text_value(kind, local)?
     // A type inside itself has to end somewhere, and it can only where it may be missing.
     let again = g.inside.contains(ty)
     for s in g.samples { if s.owner == ty && s.endless { again = true } }
@@ -381,8 +579,8 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
         }
     }
     let unchecked = kind.unchecked.clone()
-    let least = e.attr("", "minOccurs") ?? "1"
-    let most = e.attr("", "maxOccurs") ?? "1"
+    let least = here.attr("", "minOccurs") ?? "1"
+    let most = here.attr("", "maxOccurs") ?? "1"
     if least != "0" && least != "1" || most == "0" {
         fail Refused { why: "$at: minOccurs=\"$least\" maxOccurs=\"$most\" is not supported" }
     }
@@ -399,9 +597,8 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
     if again && !missing && least == "1" { sample.endless = true }
     if value.contains(kind.sample) && kind.sample == sample_call(kind.name) { sample.uses.push(kind.name.clone()) }
     let field = snake(local)?
-    let doubt = if kind.unchecked.contains("pattern") && kind.sample != A_GUID { " // Has to fit a pattern of the schema." } else { "" }
-    sample.code.push("        $field: $value,$doubt\n")
-    let note = if unchecked == "" { "" } else { "    /// Not checked: ${one_line(unchecked)}.\n" }
+    sample.code.push("        $field: $value,${doubt(kind)}\n")
+    let note = not_checked(unchecked)
     let other = if ns == owner_ns { "" } else { ", ns: ${quoted(ns)?}" }
     (field, "$note    @solomonar.Xml(name: ${quoted(local)?}$other) pub $field: $ty\n", traits)
 }
@@ -413,19 +610,20 @@ priv fn sample_text(local: str, least: u64, most: u64) -> str {
     out
 }
 
-/// The type of an element, named or written in place. `wanted` is what to call one written in place.
-priv fn type_of(mut g: Gen, f: solomonar.Fragment, e: solomonar.Element, ns: str, wanted: str, at: str) -> BloodType fails { Refused } {
+/// What to call a type that is written in place, and the key that tells it from others of that name.
+priv struct Inline { priv key: str, priv wanted: str }
+
+/// The type of an element, named or written in place. `place` is for one written in place.
+priv fn type_of(mut g: Gen, f: solomonar.Fragment, e: solomonar.Element, ns: str, place: Inline, at: str) -> BloodType fails { Refused } {
     let inline = parts(e, at)?
     if e.attr("", "type") is .Some(t) {
         if !inline.is_empty() { fail Refused { why: "$at: `${inline[0].name.local}` is not supported" } }
         return named_type(mut g, resolve(f, t, at)?, at)?
     }
     if inline.len() != 1 { fail Refused { why: "$at: no type is given" } }
-    // `wanted` begins with the struct that it is in, whose name is its own.
-    let key = "inline $wanted"
     match inline[0].name.local {
-        "simpleType" => simple_type(mut g, inline[0], key, wanted, at)?
-        "complexType" => match claim(mut g, key, pascal(wanted)?, at)? {
+        "simpleType" => simple_type(mut g, inline[0], place.key, place.wanted, at)?
+        "complexType" => match claim(mut g, place.key, pascal(place.wanted)?, at)? {
             .Err(done) => struct_type(done.name, done.traits)
             .Ok(fresh) => {
                 let traits = write_struct(mut g, inline[0], ns, fresh, at)?

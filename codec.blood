@@ -196,7 +196,17 @@ impl Xml for Unread {
     }
 }
 
-pub fn Writer.scalar<T: Scalar>(mut w: Writer, x: T) fails { EncodeError } { w.text(T.to_xsd(x)?)? }
+pub fn Writer.scalar<T: Scalar>(mut w: Writer, x: T) fails { EncodeError } {
+    let text = text_of<T>(mut w, x)?
+    w.text(text)?
+}
+
+/// `x` as text, remembered if it must not be shown.
+priv fn text_of<T: Scalar>(mut w: Writer, x: T) -> str fails { EncodeError } {
+    let text = T.to_xsd(x)?
+    if T.is_secret() { w.secrets.push(text.clone()) }
+    text
+}
 
 pub fn Writer.field<T: Xml>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } {
     w.start(uri, local)

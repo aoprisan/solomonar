@@ -10,6 +10,8 @@ pub trait Scalar {
     /// The value, or `None` when `text` is not one. All types but `str` ignore white space around it.
     fn from_xsd(text: str) -> Option<Self>
     fn to_xsd(x: Self) -> str fails { EncodeError }
+    /// Whether a value must not turn up in errors, even where the server repeats it.
+    fn is_secret() -> bool { false }
 }
 
 /// xs:base64Binary.
@@ -190,6 +192,7 @@ impl Scalar for std.Redacted<str> {
     fn xsd_name() -> str { "xs:string" }
     fn from_xsd(text: str) -> Option<std.Redacted<str>> { .Some(std.Redacted.new(text.clone())) }
     fn to_xsd(x: std.Redacted<str>) -> str fails { EncodeError } { x.expose().to_owned() }
+    fn is_secret() -> bool { true }
 }
 
 impl Scalar for Base64 {
@@ -432,10 +435,7 @@ impl Xml for f32 {
 }
 
 impl Xml for std.Redacted<str> {
-    fn write_xml(x: std.Redacted<str>, mut w: Writer) fails { EncodeError } {
-        w.secrets.push(x.expose().to_owned())
-        w.scalar(x)?
-    }
+    fn write_xml(x: std.Redacted<str>, mut w: Writer) fails { EncodeError } { w.scalar(x)? }
     fn read_xml(mut c: Cursor) -> std.Redacted<str> fails { DecodeError } { c.scalar<std.Redacted<str>>()? }
 }
 

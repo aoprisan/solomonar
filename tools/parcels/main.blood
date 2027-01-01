@@ -1,0 +1,121 @@
+/// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
+/// else. To refuse a request, answer `.Err(.Sender { why: ".." })`.
+///
+/// Usage: PORT [CERTIFICATE KEY]
+namespace parcels
+
+/// `SendParcel`, SOAP 1.2.
+priv fn on_send_parcel(_request: SendParcel) -> Result<Parcel, soapserver.Refusal> { try Parcel.sample() }
+
+@derive(Copy)
+pub struct Standin {}
+
+impl soapserver.Service for Standin {
+    fn operations(_: Standin, _: str) -> Vec<soapserver.Operation> {
+        [
+            soapserver.Operation { name: "SendParcel", action: "urn:example:Send", versions: [.V12], request: solomonar.Message.element<SendParcel>() },
+        ]
+    }
+
+    fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        match operation {
+            "SendParcel" => soapserver.write(on_send_parcel(soapserver.read<SendParcel>(body)?))?
+            _ => fail .Receiver { why: "no such operation" }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
+        std.sys.Stdio.eprintln(soapserver.run(Standin {}, std.os.args()))
+        1
+    }
+}
+
+priv fn Parcel.sample() -> Parcel fails { soapserver.Refusal } {
+    Parcel {
+        id: 1,
+        pickup: "10:00:00",
+        weight: .Value(Weight.sample()?),
+        address: Address.sample(),
+        version: .Some("2"),
+        id_attr: "id",
+        sent: .Some(soapserver.value("2026-12-31")?),
+    }
+}
+
+priv fn Weight.sample() -> Weight fails { soapserver.Refusal } {
+    Weight {
+        value: soapserver.value("1.5")?,
+        unit: .Kg,
+        value_attr: .Some(1),
+    }
+}
+
+priv fn Address.sample() -> Address {
+    Address {
+        street: "Street",
+        town: "Town",
+        country: .Some("Country"),
+        checked: .Some(true),
+    }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:addresses")
+pub struct Address {
+    @solomonar.Xml(name: "Street") pub street: str
+    @solomonar.Xml(name: "Town") pub town: str
+    /// Not checked: that it is an xs:token.
+    @solomonar.Xml(name: "Country") pub country: Option<str>
+    @solomonar.Xml(name: "checked", attr: true, ns: "urn:example:addresses") pub checked: Option<bool>
+}
+
+@derive(Copy, Eq, Show, solomonar.Scalar, solomonar.Xml)
+pub enum Unit {
+    @solomonar.Scalar(text: "kg") Kg
+    @solomonar.Scalar(text: "g") G
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Weight {
+    @solomonar.Xml(text: true) pub value: decimal.Decimal
+    @solomonar.Xml(name: "unit", attr: true) pub unit: Unit
+    /// Left out, it means `0`.
+    @solomonar.Xml(name: "value", attr: true) pub value_attr: Option<i32>
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct SendParcel {
+    /// Not checked: 1 to 2 times.
+    @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Vec<Address>
+    @solomonar.Xml(name: "Weight") pub weight: Weight
+    @solomonar.Xml(name: "Remark", ns: "urn:example:addresses") pub remark: Option<solomonar.Nillable<str>>
+    @solomonar.Xml(name: "password", attr: true) pub password: Option<std.Redacted<str>>
+    @solomonar.Xml(name: "lang", attr: true, ns: "http://www.w3.org/XML/1998/namespace") pub lang: Option<str>
+}
+
+impl solomonar.Message for SendParcel {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "SendParcel" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Parcel {
+    @solomonar.Xml(name: "id") pub id: i32
+    /// Not checked: that it is an xs:time.
+    @solomonar.Xml(name: "Pickup") pub pickup: str
+    @solomonar.Xml(name: "Weight") pub weight: solomonar.Nillable<Weight>
+    @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Address
+    /// Always `2`, which is not checked.
+    @solomonar.Xml(name: "version", attr: true) pub version: Option<str>
+    /// Not checked: maxLength.
+    @solomonar.Xml(name: "id", attr: true) pub id_attr: str
+    @solomonar.Xml(name: "sent", attr: true) pub sent: Option<solomonar.Date>
+}
+
+impl solomonar.Message for Parcel {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Parcel" } }
+}

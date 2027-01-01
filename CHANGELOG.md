@@ -3,6 +3,10 @@
 ## Unreleased
 
 - The MIT licence.
+- `@solomonar.Xml(text: true)`, for an element that has text and attributes.
+- A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- wsdl2blood reads attributes, text with attributes, references to elements, groups, and more of the types that are
+  text, such as `xs:time`.
 
 ## 0.2.0
 

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made up: attributes, text with attributes, references and groups. -->
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap12/"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parcels" xmlns:a="urn:example:addresses" targetNamespace="urn:example:parcels">
+  <wsdl:types>
+    <xs:schema targetNamespace="urn:example:addresses" elementFormDefault="qualified">
+      <xs:element name="Address">
+        <xs:complexType>
+          <xs:sequence><xs:group ref="a:Lines"/><xs:element name="Country" type="xs:token" minOccurs="0"/></xs:sequence>
+          <xs:attribute ref="a:checked"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Remark" type="xs:string" nillable="true"/>
+      <xs:attribute name="checked" type="xs:boolean"/>
+      <xs:group name="Lines">
+        <xs:sequence><xs:element name="Street" type="xs:string"/><xs:sequence><xs:element name="Town" type="xs:string"/></xs:sequence></xs:sequence>
+      </xs:group>
+    </xs:schema>
+    <xs:schema targetNamespace="urn:example:parcels" elementFormDefault="qualified">
+      <xs:import namespace="urn:example:addresses"/>
+      <xs:import namespace="http://www.w3.org/XML/1998/namespace" schemaLocation="http://www.w3.org/2001/xml.xsd"/>
+      <xs:simpleType name="Unit"><xs:restriction base="xs:string"><xs:enumeration value="kg"/><xs:enumeration value="g"/></xs:restriction></xs:simpleType>
+      <xs:complexType name="Amount"><xs:simpleContent><xs:extension base="xs:decimal"><xs:attribute name="unit" type="p:Unit" use="required"/></xs:extension></xs:simpleContent></xs:complexType>
+      <xs:complexType name="Weight"><xs:simpleContent><xs:extension base="p:Amount"><xs:attribute name="value" type="xs:int" default="0"/></xs:extension></xs:simpleContent></xs:complexType>
+      <xs:attributeGroup name="Marks">
+        <xs:attribute name="version" type="xs:string" fixed="2"/>
+        <xs:attribute name="id" use="required"><xs:simpleType><xs:restriction base="xs:string"><xs:maxLength value="8"/></xs:restriction></xs:simpleType></xs:attribute>
+      </xs:attributeGroup>
+      <xs:complexType name="Thing"><xs:sequence><xs:element name="id" type="xs:int"/></xs:sequence><xs:attributeGroup ref="p:Marks"/></xs:complexType>
+      <xs:element name="SendParcel">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element ref="a:Address" maxOccurs="2"/>
+            <xs:element name="Weight" type="p:Weight"/>
+            <xs:element ref="a:Remark" minOccurs="0"/>
+          </xs:sequence>
+          <xs:attribute name="password" type="xs:string"/>
+          <xs:attribute ref="xml:lang"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Parcel">
+        <xs:complexType>
+          <xs:complexContent><xs:extension base="p:Thing">
+            <xs:sequence>
+              <xs:element name="Pickup" type="xs:time"/><xs:element name="Weight" type="p:Weight" nillable="true"/><xs:element ref="a:Address"/>
+            </xs:sequence>
+            <xs:attribute name="sent" type="xs:date"/>
+          </xs:extension></xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="SendIn"><wsdl:part name="p" element="p:SendParcel"/></wsdl:message>
+  <wsdl:message name="SendOut"><wsdl:part name="p" element="p:Parcel"/></wsdl:message>
+  <wsdl:portType name="Parcels">
+    <wsdl:operation name="SendParcel"><wsdl:input message="p:SendIn"/><wsdl:output message="p:SendOut"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="Parcels" type="p:Parcels">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="SendParcel">
+      <soap:operation soapAction="urn:example:Send"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+</wsdl:definitions>

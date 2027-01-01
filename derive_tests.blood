@@ -114,6 +114,8 @@ priv fn derive_refusal(header: Vec<std.meta.AttrArg>, fields: Vec<std.meta.Field
 
 priv fn an_ns() -> std.meta.AttrArg { str_attr("ns", "urn:a") }
 priv fn as_attr() -> std.meta.AttrArg { std.meta.AttrArg { key: "attr", value: .Bool { value: true } } }
+priv fn as_text() -> std.meta.AttrArg { std.meta.AttrArg { key: "text", value: .Bool { value: true } } }
+priv fn of_b() -> std.meta.Field { a_field("b", 0, [as_attr()]) }
 priv fn a_str() -> std.meta.Field { a_field("a", 0, []) }
 
 test "what cannot be derived faithfully does not compile" {
@@ -125,6 +127,13 @@ test "what cannot be derived faithfully does not compile" {
     assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a"), as_attr()]), a_field("c", 0, [str_attr("name", "a"), str_attr("ns", "")])]) == "derived"
     for bad in ["", "a b", "p:a", "1a"] { assert derive_refusal([an_ns()], [a_field("b", 0, [str_attr("name", bad)])]) == "b: `$bad` is not an XML name" }
     assert derive_refusal([an_ns()], [a_field("b", 1, [as_attr()])]) == "b: an attribute occurs once, so it cannot be a `Vec`"
+    assert derive_refusal([an_ns()], [of_b(), a_field("t", 0, [as_text()])]) == "derived" && derive_refusal([an_ns()], [a_field("t", 0, [as_text()]), of_b()]) == "derived"
+    assert derive_refusal([an_ns()], [a_str(), a_field("t", 0, [as_text()])]).starts_with("t: next to the element's own text")
+    assert derive_refusal([an_ns()], [a_field("t", 0, [as_text()]), a_str()]).starts_with("a: next to the element's own text")
+    assert derive_refusal([an_ns()], [a_field("t", 0, [as_text()]), a_field("u", 0, [as_text()])]).starts_with("u: next to")
+    assert derive_refusal([an_ns()], [a_field("t", 1, [as_text()])]).starts_with("t: an element always has its text")
+    for more in [as_attr(), str_attr("name", "x"), an_ns()] { assert derive_refusal([an_ns()], [a_field("t", 0, [as_text(), more.clone()])]) == "t: the element's own text has no name" }
+    assert derive_refusal([an_ns(), as_text()], [a_str()]).contains("belong on a field")
 }
 
 priv type Percent = u8 where self <= 100
@@ -219,4 +228,45 @@ test "what may be anything is passed over" {
     let w = Writer.new()
     encode(Loose { before: 1, any: .Some(.Value(Unread {})), after: 2 }, mut w)?
     assert std.text.from_utf8_lossy(w.into_bytes()).contains("<before>1</before><any/><after>2</after>")
+}
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+priv struct Weight {
+    @solomonar.Xml(text: true) value: decimal.Decimal
+    @solomonar.Xml(attr: true) unit: Option<str>
+}
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+priv struct Load { weight: Vec<Nillable<Weight>>, after: Option<u8> }
+impl Message for Load { fn element() -> Name { Name { uri: "urn:a", local: "Load" } } }
+
+priv fn load(inside: str) -> Result<Load, DecodeError> { try decode<Load>(Fragment { name: Load.element(), xml: "<Load xmlns=\"urn:a\" xmlns:i=\"$XSI_NS\">$inside</Load>" }) }
+
+test "an element with text and attributes" {
+    let x = Load { weight: [.Value(Weight { value: decimal.Decimal.parse("7.5")?, unit: .Some("k\"g") }), .Nil, .Value(Weight { value: decimal.Decimal.parse("1")?, unit: .None })], after: .Some(3) }
+    let f = sent(x)?
+    assert f.xml.contains("<weight unit=\"k&quot;g\">7.5</weight>") && f.xml.contains("<weight>1</weight>")
+    assert decode<Load>(f)? == x
+    assert load("<weight unit=\"g\" other=\"\"> 7.<!-- -->5 </weight><after>3</after>") is .Ok(l) && l.weight[0] is .Value(w) && w.value == decimal.Decimal.parse("7.5")?
+    assert load("<weight/>") == .Err(.BadValue { path: "Load/weight[1]", expected: "xs:decimal" })
+    assert load("<weight>1<b/></weight>") is .Err(.UnexpectedElement { path: "Load/weight[1]", .. })
+    assert load("<weight i:nil=\"true\">1</weight>") is .Err(_)
+}
+
+@derive(Show, Xml)
+@solomonar.Xml(ns: "")
+priv struct Ticket {
+    @solomonar.Xml(attr: true) password: std.Redacted<str>
+    @solomonar.Xml(attr: true) old: Option<std.Redacted<str>>
+    @solomonar.Xml(text: true) token: std.Redacted<str>
+}
+impl Message for Ticket { fn element() -> Name { Name { uri: "", local: "Ticket" } } }
+
+test "a secret is remembered wherever it is written" {
+    let w = Writer.new()
+    encode(Ticket { password: std.Redacted.new("one"), old: .Some(std.Redacted.new("two")), token: std.Redacted.new("three") }, mut w)?
+    assert w.secrets == ["one", "two", "three"]
+    assert std.text.from_utf8_lossy(w.into_bytes()) == "<Ticket password=\"one\" old=\"two\">three</Ticket>"
 }

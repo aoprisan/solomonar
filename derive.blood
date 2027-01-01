@@ -10,6 +10,9 @@
 ///     }
 ///
 /// `Option<T>` may be absent, `Vec<T>` is every element of that name in a row, anything else is required.
+/// An element with text and attributes, `<Weight unit="kg">7</Weight>`, has one field for its text:
+/// `@solomonar.Xml(text: true) pub value: u8`.
+///
 /// What it writes is what one would write by hand, with the same errors. A choice or an open type still
 /// takes a hand-written `Xml`, and the two mix freely.
 ///
@@ -28,6 +31,8 @@ pub struct XmlAttrs {
     pub name: str = ""
     /// On a field: an attribute, in no namespace unless the field has `ns`.
     pub attr: bool = false
+    /// On a field: the element's own text. All other fields are attributes then.
+    pub text: bool = false
 }
 
 /// The keys of `@solomonar.Scalar(..)`.
@@ -39,12 +44,17 @@ pub struct ScalarAttrs {
 @derive(Copy)
 priv enum Many { One, Optional, List }
 
-priv struct Part { field: std.meta.Field, uri: str, local: str, attr: bool, many: Many, item: std.meta.Ty }
+@derive(Copy, Eq)
+priv enum Place { Attr, Text, Child }
+
+priv struct Part { field: std.meta.Field, uri: str, local: str, place: Place, many: Many, item: std.meta.Ty }
 
 priv fn refuse(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
 
 priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails { std.meta.Refused } {
     let attr = std.meta.attr_bool(f.attrs, "attr")?
+    let text = std.meta.attr_bool(f.attrs, "text")?
+    if text && (attr || std.meta.has_attr(f.attrs, "name")? || std.meta.has_attr(f.attrs, "ns")?) { fail refuse(f.name, "the element's own text has no name") }
     let local = std.meta.attr_str(f.attrs, "name", f.name)?
     if !is_ncname(local) { fail refuse(f.name, "`$local` is not an XML name") }
     // Unprefixed attributes are in no namespace, whatever their element is in.
@@ -57,7 +67,8 @@ priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails 
         (Many.One, f.ty)
     }
     if attr && many is .List { fail refuse(f.name, "an attribute occurs once, so it cannot be a `Vec`") }
-    Part { field: f.clone(), uri, local, attr, many, item }
+    if text && !(many is .One) { fail refuse(f.name, "an element always has its text, if only an empty one, so it cannot be an `Option` or a `Vec`") }
+    Part { field: f.clone(), uri, local, place: if attr { .Attr } else if text { .Text } else { .Child }, many, item }
 }
 
 priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
@@ -66,8 +77,8 @@ priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
         fail refuse("", "`solomonar.Xml` is derived for plain structs and enumerations")
     }
     let header = std.meta.def_attrs(s, s.target)
-    if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? {
-        fail refuse("", "`name` and `attr` belong on a field; `Message` names the element")
+    if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? || std.meta.has_attr(header, "text")? {
+        fail refuse("", "`name`, `attr` and `text` belong on a field; `Message` names the element")
     }
     if !fields.is_empty() && !std.meta.has_attr(header, "ns")? {
         fail refuse("", "say which namespace the elements are in: `@solomonar.Xml(ns: \"...\")`, or `ns: \"\"` for none")
@@ -77,7 +88,10 @@ priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
     for f in fields {
         let part = plan_part(s, f, ns)?
         for p in parts {
-            if p.attr == part.attr && p.local == part.local && p.uri == part.uri {
+            if p.place == .Text && part.place != .Attr || part.place == .Text && p.place != .Attr {
+                fail refuse(f.name, "next to the element's own text, there can only be attributes")
+            }
+            if p.place == part.place && p.local == part.local && p.uri == part.uri {
                 fail refuse(f.name, "`${part.local}` is already the name of `${p.field.name}`")
             }
         }
@@ -93,13 +107,14 @@ priv fn derive_write(mut b: std.meta.Builder, parts: [Part]) -> std.meta.Expr {
     let stmts: Vec<std.meta.Expr> = []
     for attrs in [true, false] {
         for p in parts {
-            if p.attr != attrs { continue }
+            if (p.place == .Attr) != attrs { continue }
             let uri = p.uri.clone()
             let local = p.local.clone()
             let value: std.meta.Expr = quote { $x.$(p.field.name) }
-            stmts.push(match (p.attr, p.many) {
-                (true, .Optional) => quote { derive_write_optional_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
-                (true, _) => quote { derive_write_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
+            stmts.push(match (p.place, p.many) {
+                (.Text, _) => quote { Writer.scalar::<$(p.item)>(mut $w, $value)? }
+                (.Attr, .Optional) => quote { derive_write_optional_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
+                (.Attr, _) => quote { derive_write_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
                 (_, .Optional) => quote { Writer.optional::<$(p.item)>(mut $w, $uri, $local, $value)? }
                 (_, .List) => quote { Writer.list::<$(p.item)>(mut $w, $uri, $local, $value)? }
                 _ => quote { Writer.field::<$(p.item)>(mut $w, $uri, $local, $value)? }
@@ -115,9 +130,10 @@ priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]
     for p in parts {
         let uri = p.uri.clone()
         let local = p.local.clone()
-        let value: std.meta.Expr = match (p.attr, p.many) {
-            (true, .Optional) => quote { Cursor.attr::<$(p.item)>($c, $uri, $local)? }
-            (true, _) => quote { Cursor.required_attr::<$(p.item)>($c, $uri, $local)? }
+        let value: std.meta.Expr = match (p.place, p.many) {
+            (.Text, _) => quote { Cursor.scalar::<$(p.item)>(mut $c)? }
+            (.Attr, .Optional) => quote { Cursor.attr::<$(p.item)>($c, $uri, $local)? }
+            (.Attr, _) => quote { Cursor.required_attr::<$(p.item)>($c, $uri, $local)? }
             (_, .Optional) => quote { Cursor.optional::<$(p.item)>(mut $c, $uri, $local)? }
             (_, .List) => quote { Cursor.list::<$(p.item)>(mut $c, $uri, $local)? }
             _ => quote { Cursor.field::<$(p.item)>(mut $c, $uri, $local)? }
@@ -203,7 +219,10 @@ pub fn derive_scalar(s: std.meta.Schema) -> std.meta.DerivePlan {
     }
 }
 
-priv fn derive_write_attr<T: Scalar>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } { w.attr(uri, local, T.to_xsd(x)?)? }
+priv fn derive_write_attr<T: Scalar>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } {
+    let text = text_of<T>(mut w, x)?
+    w.attr(uri, local, text)?
+}
 
 priv fn derive_write_optional_attr<T: Scalar>(mut w: Writer, uri: str, local: str, x: Option<T>) fails { EncodeError } {
     if x is .Some(v) { derive_write_attr<T>(mut w, uri, local, v)? }
