@@ -9,6 +9,7 @@ Adds a SOAP server, `solomonar.server`. The client is the same.
   database, many at once. Logins with HTTP Basic or a UsernameToken, checked by the caller, with each nonce used once; limits, also on wrong passwords; TLS 1.3;
   and a stop that lets running requests end. No real client has called it yet. [readings](examples/readings/README.md) is a
   small program on it.
+  Blood cannot fetch it from Git as a dependency: [use it in a workspace](server/README.md), next to a clone of solomonar.
 - `wsdl2blood --handlers` writes the code for a service of your own on it. Your functions are in
   a file apart, so the code can be written anew when the WSDL changes.
 

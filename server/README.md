@@ -5,6 +5,9 @@ operations are yours, and may use files, the network or a database.
 
 It is new, and no real client has called it yet. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
 
+Blood cannot fetch it from Git as a dependency, because it depends on the package at the root of this repository. Use it in
+a workspace next to a clone of solomonar, [as shown here](../tools/wsdl2blood/README.md#a-service-of-your-own).
+
 The operations are a layer of `solomonar.server.Operations`:
 
 ```blood
