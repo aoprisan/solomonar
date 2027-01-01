@@ -80,7 +80,7 @@ accident. In a folder of your own, next to a clone of solomonar, put a `workspac
 ```blood
 Workspace {
     members: ["solomonar", "solomonar/tools/*", "standin"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     grants: [Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }]
 }
 ```

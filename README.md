@@ -46,7 +46,7 @@ the HTTP client's own dependencies:
 Package {
     name: "app"
     entry: "app.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep {
@@ -68,7 +68,7 @@ Then run `blood pkg lock`. Types with an `xs:decimal` also need `Dep { name: "de
 
 ## Working on it
 
-Needs Blood 0.0.28 (pinned in `workspace.blood`), Clang 16+, `openssl` for the tests, and [just](https://just.systems).
+Needs Blood 0.0.30 (pinned in `workspace.blood`), Clang 16+ (18+ on Linux arm64), `openssl` for the tests, and [just](https://just.systems).
 `just ci` runs `check`, `test` and `lint`; a change is done when all three pass.
 GitHub runs the same for every pull request.
 

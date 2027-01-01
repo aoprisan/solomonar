@@ -1,7 +1,7 @@
 # Findings
 
 Checked on 2026-12-31 against Blood 0.0.28 (`#de7e0ab5`, tag commit `c3b7430d145e`), Linux x86-64.
-0.0.28 was still the newest tag.
+0.0.28 was still the newest tag. The repository has since moved to 0.0.30 ([what was checked again](#the-move-to-blood-0030)).
 
 "Test" means a test in this repository asserts it. "Run" means a throwaway program or test showed
 it here. "Source" means read at the tag, not executed.
@@ -362,7 +362,7 @@ Two real WSDLs, which are not in the repository, have such elements: 50 operatio
 ## Can Blood's HTTP server run handlers that do I/O?
 
 Yes, but the obvious way serves one request at a time. Run on 2027-01-01 with throwaway programs on
-Blood 0.0.28 and a Python client; they are not in the repository.
+Blood 0.0.28, and again on 0.0.30 with the same results, and a Python client. They are not in the repository.
 
 | Way in | I/O in the handler | While one handler waits |
 |---|---|---|
@@ -397,6 +397,17 @@ Limits and shutdown, as observed with the worker pool:
 So `solomonar.server` should stand on `Exchange` and a `WorkerPool`, and its operations should be a `shareable` service.
 `http.App` cannot give "many connections at once" as soon as one operation waits. Handing connections
 to tasks ourselves, as `soapserver` would need, would repeat what the pool already does.
+
+## The move to Blood 0.0.30
+
+Done on 2027-01-01, from 0.0.28 to 0.0.30 (`#b47e811c`, tag commit `c28f09053cb2`). No code had to change, and all tests pass.
+
+- **Checked again:** the facts about `xml` (by the tests), the handlers with I/O (run), that only GET and HEAD are repeated, and
+  the words that have a meaning in Blood (source). Six programs build. A program with the manifest from the README, which
+  takes solomonar at `v0.3.0`, compiles with 0.0.30.
+- **Not run again:** the comparisons with other programs (libxml2, expat, zeep, WSS4J) and the calls to real servers.
+- `decimal.Decimal.parse` and `parse_exact` take bytes now. Text still fits, so our calls are as they were.
+- `xml` has a strict `Writer` of its own now. Ours stays: it also takes care of namespaces.
 
 ## How the reader was checked
 
