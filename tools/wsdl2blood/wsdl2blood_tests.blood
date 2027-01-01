@@ -220,7 +220,12 @@ test "what is not understood is refused by name" {
     provide { std.sys.SystemFs } {
         let w = meters()?
         for (from, to, why) in [
-            (DAY, "name=\"Day\" type=\"xs:date\" default=\"2026-01-01\"", "Reading/Peak/Day: `default=\"2026-01-01\"` is not supported"),
+            (DAY, "ref=\"m:Ping\" default=\"2026-01-01\"", "Reading/Peak: `default=\"2026-01-01\"` is not supported"),
+            (DAY, "name=\"Day\" type=\"xs:date\" minOccurs=\"3\" maxOccurs=\"2\"", "minOccurs=\"3\" maxOccurs=\"2\" is not supported"),
+            (DAY, "name=\"Day\" type=\"xs:date\" minOccurs=\"101\" maxOccurs=\"unbounded\"", "minOccurs=\"101\""),
+            (DAY, "name=\"Day\" type=\"xs:date\" minOccurs=\"0\" maxOccurs=\"0\"", "minOccurs=\"0\" maxOccurs=\"0\" is not supported"),
+            (DAY, "name=\"Day\" type=\"xs:date\" minOccurs=\"-1\"", "minOccurs=\"-1\""),
+            (DAY, "name=\"Day\" type=\"xs:date\" minOccurs=\"2\"", "minOccurs=\"2\" maxOccurs=\"1\""),
             (DAY, "name=\"Day\" type=\"xs:date\" form=\"unqualified\"", "`form="),
             (DAY, "ref=\"m:Gone\"", "Reading/Peak: element `Gone`"),
             (DAY, "ref=\"m:Ping\" nillable=\"true\"", "Reading/Peak: `nillable=\"true\"` is not supported"),
@@ -232,7 +237,7 @@ test "what is not understood is refused by name" {
             (DAY, "name=\"value\" type=\"xs:date\"", "Reading/Peak: two of its parts would be called `value`"),
             (DAY, "name=\"D\u{103}y\" type=\"xs:date\"", "outside ASCII"),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"0\"", "maxOccurs=\"0\""),
-            (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"many\"", "maxOccurs=\"many\" is not a number"),
+            (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"many\"", "maxOccurs=\"many\" is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:all><xs:any/></xs:all></xs:complexType>", "Ping: `any` in an `all` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:all minOccurs=\"0\"/></xs:complexType>", "Ping: `minOccurs=\"0\"` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:element name=\"b\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "Ping: `all` next to other elements is not supported"),
@@ -249,7 +254,7 @@ test "what is not understood is refused by name" {
             ("<xs:complexType/>", "<xs:complexType><xs:choice/></xs:complexType>", "Ping: a `choice` of nothing"),
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:sequence/></xs:choice></xs:complexType>", "Ping: `sequence` in a `choice`"),
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:choice minOccurs=\"0\"/></xs:choice></xs:complexType>", "Ping: a `choice` in a `choice`: `minOccurs=\"0\"`"),
-            ("<xs:complexType/>", "<xs:complexType><xs:choice maxOccurs=\"many\"><xs:element name=\"a\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: maxOccurs=\"many\""),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice maxOccurs=\"many\"><xs:element name=\"a\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: minOccurs=\"1\" maxOccurs=\"many\""),
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/></xs:choice></xs:complexType>", "Ping/a: `minOccurs=\"0\"` in a `choice`"),
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\"/><xs:element name=\"A\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: two of its elements would be called `A`"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:choice><xs:element name=\"a\" type=\"xs:int\"/></xs:choice><xs:element name=\"choice\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "two of its parts would be called `choice`"),
@@ -405,6 +410,36 @@ test "the operations and why not" {
         assert list(std.bytes.of_str(std.text.replace(w, "operation name=\"ReadMeter\"", "operation name=\"ping\"")), [])?.ends_with("2 of 2 operations can be written.\nNot all of these at once: two operations would be called `ping`\n")
         assert list(std.bytes.of_str(std.text.replace(w, "\"Ping\"", "\"Pi&#10;ng\"")), [])?.contains("\nPi ng: no, ")
         assert (try list(std.bytes.of_str("<a/>"), [])) is .Err(_) && (try run(["--list"])) is .Err(u) && u.why.starts_with("usage")
+    }
+}
+
+test "the rules for texts" {
+    provide { std.sys.SystemFs } {
+        let more = "<xs:simpleType name=\"Few\"><xs:restriction base=\"xs:int\"><xs:minInclusive value=\"3\"/></xs:restriction></xs:simpleType><xs:simpleType name=\"Less\"><xs:restriction base=\"m:Few\"/></xs:simpleType><xs:simpleType name=\"L\"><xs:list itemType=\"xs:int\"/></xs:simpleType><xs:simpleType name=\"U\"><xs:union memberTypes=\"m:V\"/></xs:simpleType><xs:simpleType name=\"V\"><xs:union memberTypes=\"m:U\"/></xs:simpleType>"
+        for (def, want) in [
+            ("<xs:list itemType=\"xs:int\"/>", ""), ("<xs:union memberTypes=\"\n  xs:date xs:int\"/>", "2026-12-31"), ("<xs:union memberTypes=\"m:Less\"/>", "3"),
+            ("<xs:union memberTypes=\"m:L xs:int\"/>", ""), ("<xs:union memberTypes=\"xs:time\"/>", "10:00:00"), ("<xs:union memberTypes=\"xs:boolean\"/>", "true"), ("<xs:union memberTypes=\"xs:byte\"/>", "1"),
+            ("<xs:union memberTypes=\"xs:dateTime\"/>", "2026-12-31T10:00:00Z"), ("<xs:union memberTypes=\"xs:base64Binary\"/>", "AAEC"), ("<xs:union memberTypes=\"xs:string\"/>", ""),
+            ("<xs:union><xs:simpleType><xs:restriction base=\"xs:string\"><xs:enumeration value=\"n/a\"/></xs:restriction></xs:simpleType></xs:union>", "n/a"),
+        ] {
+            let got = sample("<xs:element name=\"x\" type=\"m:T\"/>", "$more<xs:simpleType name=\"T\">$def</xs:simpleType>")?
+            assert got.contains("        x: \"$want\",\n") && got.contains(" `T` of the schema.\n") && got.contains(" pub x: str\n")
+        }
+        for (def, why) in [("<xs:union memberTypes=\"m:U\"/>", "a type inside itself"), ("<xs:union/>", "a `union` of nothing"), ("<xs:union memberTypes=\"m:Gone\"/>", "simpleType `Gone`")] {
+            let said = refusal(meters()?, "<xs:element name=\"Ping\"><xs:complexType/>", "$more<xs:simpleType name=\"T\">$def</xs:simpleType><xs:element name=\"Ping\"><xs:complexType><xs:attribute name=\"x\" type=\"m:T\"/></xs:complexType>")
+            if !said.contains(why) { std.test.assert_eq_str(def, said, why) }
+        }
+        // A type inside itself that has to be there twice.
+        let twice = sample("<xs:element name=\"top\" type=\"m:N\"/>", "<xs:complexType name=\"N\"><xs:sequence><xs:element name=\"n\" type=\"m:N\" nillable=\"true\" minOccurs=\"2\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType>")?
+        assert twice.contains("        n: [.Nil, .Nil],\n") && twice.contains("Not checked: 2 to unbounded times.")
+        // `Pair` needs two `Node`s, so the `Node` has to do without one.
+        let pair = sample("<xs:element name=\"top\" type=\"m:Pair\"/>", "<xs:complexType name=\"Pair\"><xs:sequence><xs:element name=\"both\" type=\"m:Node\" minOccurs=\"2\" maxOccurs=\"2\"/></xs:sequence></xs:complexType><xs:complexType name=\"Node\"><xs:sequence><xs:element name=\"pair\" type=\"m:Pair\" minOccurs=\"0\"/></xs:sequence></xs:complexType>")?
+        assert pair.contains("        both: [Node.sample(), Node.sample()],\n") && pair.contains("        pair: .None,\n")
+        let pair = sample("<xs:element name=\"top\" type=\"m:Node\"/>", "<xs:complexType name=\"Pair\"><xs:sequence><xs:element name=\"both\" type=\"m:Node\" minOccurs=\"2\" maxOccurs=\"2\"/></xs:sequence></xs:complexType><xs:complexType name=\"Node\"><xs:sequence><xs:element name=\"pair\" type=\"m:Pair\" minOccurs=\"0\"/></xs:sequence></xs:complexType>")?
+        assert pair.contains("        pair: .None,\n")
+        // Defaults of what a reference stands for, and in a choice.
+        let refs = sample("<xs:element ref=\"m:D\"/><xs:choice><xs:element name=\"c\" type=\"xs:string\" default=\"k\"/></xs:choice>", "<xs:element name=\"D\" type=\"xs:int\" fixed=\"7\"/>")?
+        assert refs.contains("        d: soapserver.value(\"7\")?,\n") && refs.contains("    /// Always `7`, which is not checked.\n") && refs.contains("    /// Empty, it means `k`.\n")
     }
 }
 

@@ -266,10 +266,45 @@ priv fn text_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails 
     named_type(mut g, name, at)?
 }
 
+/// How deep types of text may be inside each other, which a schema must not make endless.
+priv const MAX_TYPES: u64 = 20
+
+/// A text that fits the simpleType `f`, but for its lengths and patterns.
+priv fn text_of(g: Gen, f: solomonar.Fragment, at: str, depth: u64) -> str fails { Refused } {
+    if depth == MAX_TYPES { fail Refused { why: "$at: a type inside itself, or inside $MAX_TYPES others" } }
+    let inside = parts(open(f)?, at)?
+    if inside.len() != 1 { fail Refused { why: "$at: a `simpleType` with ${inside.len()} parts" } }
+    let d = open(inside[0])?
+    if inside[0].name.local == "list" { return "" }
+    let union = inside[0].name.local == "union"
+    for p in parts(d, at)? {
+        if p.name.local == "enumeration" || p.name.local == "minInclusive" { return open(p)?.attr("", "value") ?? "" }
+        if union && p.name.local == "simpleType" { return text_of(g, p, at, depth + 1)? }
+    }
+    let wanted = std.text.trim(d.attr("", if union { "memberTypes" } else { "base" }) ?? "").clone()
+    for c in [" ", "\t", "\r", "\n"] { wanted = wanted[..std.text.find(wanted, c) ?? wanted.len()].clone() }
+    if wanted == "" { fail Refused { why: "$at: a `${inside[0].name.local}` of nothing" } }
+    let name = resolve(inside[0], wanted, at)?
+    if name.uri != XSD { return text_of(g, find(g, "simpleType", name, at)?.xml, at, depth + 1)? }
+    if text_sample(name.local) is .Some(text) { return text }
+    match name.local {
+        "string" | "anySimpleType" => ""
+        "boolean" => "true"
+        "date" => "2026-12-31"
+        "dateTime" => "2026-12-31T10:00:00Z"
+        "base64Binary" => "AAEC"
+        _ => "1"
+    }
+}
+
 priv fn simple_type(mut g: Gen, f: solomonar.Fragment, key: str, wanted: str, at: str) -> BloodType fails { Refused } {
     let e = open(f)?
     only(e, "name final", at)?
     let inside = parts(e, at)?
+    if inside.len() == 1 && (inside[0].name.local == "list" || inside[0].name.local == "union") {
+        let first = quoted(text_of(g, f, at, 0)?)?
+        return BloodType { name: "str", traits: .OnlyEq, unchecked: "that it fits the ${inside[0].name.local} `$wanted` of the schema", sample: first }
+    }
     if inside.len() != 1 || inside[0].name.local != "restriction" { fail Refused { why: "$at: only a restriction is supported in `$wanted`" } }
     let r = open(inside[0])?
     only(r, "base", at)?
@@ -300,7 +335,11 @@ priv fn simple_type(mut g: Gen, f: solomonar.Fragment, key: str, wanted: str, at
         }
     }
     if values.is_empty() { return BloodType { name: base.name.clone(), traits: base.traits, unchecked, sample, least, most } }
-    if base.name != "str" { fail Refused { why: "$at: `$wanted` lists values of ${base.name}, only strings are supported" } }
+    if base.name != "str" {
+        let texts = [v.attr("", "value") ?? "" for v in values]
+        let one_of = "that it is one of ${std.text.join(texts, " ")}"
+        return BloodType { name: base.name.clone(), traits: base.traits, unchecked: if unchecked == "" { one_of } else { "$unchecked, $one_of" }, sample: "soapserver.value(${quoted(texts[0])?})?" }
+    }
     let fresh = match claim(mut g, key, pascal(wanted)?, at)? { .Err(done) => return BloodType { name: done.name.clone(), traits: done.traits, unchecked, sample: done.sample.clone() }, .Ok(n) => n.clone() }
     let body = ""
     let taken: Vec<str> = []
@@ -517,6 +556,9 @@ priv fn not_checked(what: str) -> str { if what == "" { "" } else { "    /// Not
 
 priv fn doubt(kind: BloodType) -> str { if kind.unchecked.contains("pattern") && kind.sample != A_GUID { " // Has to fit a pattern of the schema." } else { "" } }
 
+/// A value of the type `ty` that is always the same, as code.
+priv fn fixed_value(ty: str, text: str) -> str fails { Refused } { if ty == "str" { quoted(text)? } else { "soapserver.value(${quoted(text)?})?" } }
+
 /// An attribute of a reference, or of the declaration that it refers to.
 priv fn own_or(here: solomonar.Element, declared: solomonar.Element, name: str) -> Option<str> {
     if here.attr("", name) is .Some(v) { return .Some(v) }
@@ -560,7 +602,7 @@ priv fn write_attribute(mut g: Gen, p: Part, owner: str, taken: [str], mut sampl
     let (ty, traits, value) = (kind.name.clone(), kind.traits, text_value(kind, local)?)
     let notes = not_checked(kind.unchecked)
     if own_or(here, e, "fixed") is .Some(only_value) {
-        value = if ty == "str" { quoted(only_value)? } else { "soapserver.value(${quoted(only_value)?})?" }
+        value = fixed_value(ty, only_value)?
         notes.push("    /// Always `${one_line(only_value)}`, which is not checked.\n")
     }
     if ty == "str" && is_secret(local)? {
@@ -611,6 +653,8 @@ priv struct Typed {
     /// Whether the type is inside itself here, and so has to end where it can.
     priv again: bool
     priv nillable: bool
+    /// What a default or a fixed value means, as a comment.
+    priv meaning: str = ""
 }
 
 /// The type of the element `p` of the struct `owner`.
@@ -638,13 +682,21 @@ priv fn typed(mut g: Gen, p: Part, owner: str) -> Typed fails { Refused } {
         e = open(f)?
         wanted = local.clone()
         key = "ref ${name.uri} ${name.local}"
-        only(e, "name type nillable", local)?
+        only(e, "name type nillable default fixed", local)?
     }
     if local == "" { fail Refused { why: "$inside: an element without a name" } }
     let at = "$inside/$local"
-    only(here, "name ref type minOccurs maxOccurs nillable", at)?
+    only(here, "name ref type minOccurs maxOccurs nillable default fixed", at)?
     let kind = type_of(mut g, f, e, inner, Inline { key, wanted }, at)?
     let (ty, traits, value) = (kind.name.clone(), kind.traits, text_value(kind, local)?)
+    let meaning = ""
+    if e.attr("", "default") is .Some(d) {
+        meaning = "    /// Empty, it means `${one_line(d)}`${if kind.name == "str" { "" } else { ", but that is an error here" }}.\n"
+    }
+    if e.attr("", "fixed") is .Some(only_value) {
+        value = fixed_value(ty, only_value)?
+        meaning = "    /// Always `${one_line(only_value)}`, which is not checked.\n"
+    }
     // A type inside itself has to end somewhere, and it can only where it may be missing.
     let again = g.inside.contains(ty)
     for s in g.samples { if s.owner == ty && s.endless { again = true } }
@@ -661,28 +713,30 @@ priv fn typed(mut g: Gen, p: Part, owner: str) -> Typed fails { Refused } {
             value = if again { ".Nil" } else { ".Value($value)" }
         }
     }
-    Typed { here, name: solomonar.Name { uri: ns, local }, at, ty, traits, value, kind, again, nillable }
+    Typed { here, name: solomonar.Name { uri: ns, local }, at, ty, traits, value, kind, again, nillable, meaning }
 }
+
+/// The most that may have to be there, as a sample has so many.
+priv const MAX_LEAST: u64 = 100
 
 /// Makes an `Option` or a `Vec` of `t` where `here` says so. Gives what is not checked about that.
 priv fn repeat(mut t: Typed, mut sample: Sample) -> str fails { Refused } {
     let least = t.here.attr("", "minOccurs") ?? "1"
     let most = t.here.attr("", "maxOccurs") ?? "1"
-    if least != "0" && least != "1" || most == "0" {
-        fail Refused { why: "${t.at}: minOccurs=\"$least\" maxOccurs=\"$most\" is not supported" }
-    }
+    let count = solomonar.Scalar.from_xsd<u64>(least) ?? MAX_LEAST + 1
+    let highest = if most == "unbounded" { std.u64.MAX } else { solomonar.Scalar.from_xsd<u64>(most) ?? 0 }
+    if count > MAX_LEAST || highest == 0 || count > highest { fail Refused { why: "${t.at}: minOccurs=\"$least\" maxOccurs=\"$most\" is not supported" } }
     let unchecked = ""
     if most != "1" {
         t.ty = "Vec<${t.ty}>"
-        t.value = if t.again && least == "0" { "[]" } else { "[${t.value}]" }
+        t.value = if t.again && count == 0 { "[]" } else { "[${std.text.join([t.value.clone() for _ in 0..std.num.max(count, 1)], ", ")}]" }
         t.traits = both(t.traits, .OnlyEq)
-        if most != "unbounded" { let _ = solomonar.Scalar.from_xsd<u32>(most) ?? { fail Refused { why: "${t.at}: maxOccurs=\"$most\" is not a number" } } }
-        if least == "1" || most != "unbounded" { unchecked = "$least to $most times" }
-    } else if least == "0" {
+        if count > 0 || most != "unbounded" { unchecked = "$least to $most times" }
+    } else if count == 0 {
         t.ty = "Option<${t.ty}>"
         t.value = if t.again { ".None" } else { ".Some(${t.value})" }
     }
-    if t.again && !t.nillable && least == "1" { sample.endless = true }
+    if t.again && !t.nillable && count > 0 { sample.endless = true }
     unchecked
 }
 
@@ -700,7 +754,7 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
     let field = snake(t.name.local)?
     sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
     let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
-    (field, "${not_checked(joined(t.kind.unchecked, times))}    @solomonar.Xml(name: ${quoted(t.name.local)?}$other) pub $field: ${t.ty}\n", t.traits)
+    (field, "${not_checked(joined(t.kind.unchecked, times))}${t.meaning}    @solomonar.Xml(name: ${quoted(t.name.local)?}$other) pub $field: ${t.ty}\n", t.traits)
 }
 
 priv fn joined(a: str, b: str) -> str { if a == "" || b == "" { "$a$b" } else { "$a, $b" } }
@@ -744,7 +798,7 @@ priv fn write_choice(mut g: Gen, p: Part, owner: str, owner_ns: str, number: u64
         taken.push(variant.clone())
         traits = both(traits, t.traits)
         let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
-        body.push("${not_checked(t.kind.unchecked)}    @solomonar.Choice(name: ${quoted(t.name.local)?}$other) $variant { value: ${t.ty} }\n")
+        body.push("${not_checked(t.kind.unchecked)}${t.meaning}    @solomonar.Choice(name: ${quoted(t.name.local)?}$other) $variant { value: ${t.ty} }\n")
         let endless = t.again && !t.nillable
         if value == "" || again && !endless {
             value = ".$variant(${t.value})"

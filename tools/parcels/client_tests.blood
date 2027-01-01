@@ -122,6 +122,23 @@ pub enum ParcelChoice2 {
 
 @derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
+pub struct Plan {
+    /// Not checked: 2 to 5 times.
+    @solomonar.Xml(name: "Day") pub day: Vec<solomonar.Date>
+    /// Not checked: that it is one of 2 4.
+    @solomonar.Xml(name: "Size") pub size: i32
+    /// Not checked: that it fits the list `Numbers` of the schema.
+    @solomonar.Xml(name: "Shelves") pub shelves: str
+    /// Not checked: that it fits the union `SizeOrUnit` of the schema.
+    @solomonar.Xml(name: "Limit") pub limit: str
+    /// Empty, it means `9`, but that is an error here.
+    @solomonar.Xml(name: "Hour") pub hour: i32
+    /// Always `EU`, which is not checked.
+    @solomonar.Xml(name: "Zone") pub zone: str
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
 pub struct Parcel {
     @solomonar.Xml(name: "id") pub id: i32
     /// Not checked: that it is an xs:time.
@@ -130,6 +147,7 @@ pub struct Parcel {
     @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Address
     @solomonar.Xml(choice: true) pub choice: Vec<ParcelChoice>
     @solomonar.Xml(choice: true) pub choice2: Option<ParcelChoice2>
+    @solomonar.Xml(name: "Plan") pub plan: Option<Plan>
     /// Always `2`, which is not checked.
     @solomonar.Xml(name: "version", attr: true) pub version: Option<str>
     /// Not checked: maxLength.

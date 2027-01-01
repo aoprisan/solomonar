@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made up: attributes, text with attributes, references, groups and choices. -->
+<!-- Made up: attributes, text with attributes, references, groups, choices, and the less common rules for texts. -->
 <wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap12/"
     xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parcels" xmlns:a="urn:example:addresses" targetNamespace="urn:example:parcels">
   <wsdl:types>
@@ -29,6 +29,15 @@
         <xs:attribute name="id" use="required"><xs:simpleType><xs:restriction base="xs:string"><xs:maxLength value="8"/></xs:restriction></xs:simpleType></xs:attribute>
       </xs:attributeGroup>
       <xs:complexType name="Thing"><xs:sequence><xs:element name="id" type="xs:int"/></xs:sequence><xs:attributeGroup ref="p:Marks"/></xs:complexType>
+      <xs:simpleType name="Size"><xs:restriction base="xs:int"><xs:enumeration value="2"/><xs:enumeration value="4"/></xs:restriction></xs:simpleType>
+      <xs:simpleType name="Numbers"><xs:list itemType="xs:int"/></xs:simpleType>
+      <xs:simpleType name="SizeOrUnit"><xs:union memberTypes="p:Size p:Unit"/></xs:simpleType>
+      <xs:complexType name="Plan">
+        <xs:sequence>
+          <xs:element name="Day" type="xs:date" minOccurs="2" maxOccurs="5"/><xs:element name="Size" type="p:Size"/><xs:element name="Shelves" type="p:Numbers"/>
+          <xs:element name="Limit" type="p:SizeOrUnit"/><xs:element name="Hour" type="xs:int" default="9"/><xs:element name="Zone" type="xs:string" fixed="EU"/>
+        </xs:sequence>
+      </xs:complexType>
       <xs:element name="SendParcel">
         <xs:complexType>
           <xs:sequence>
@@ -56,6 +65,7 @@
                 <xs:element name="Scanned" type="xs:dateTime"/><xs:choice><xs:element name="Note" type="xs:string" nillable="true"/><xs:element name="Inner" type="p:Box"/></xs:choice>
               </xs:choice>
               <xs:choice minOccurs="0"><xs:element name="Lost" type="xs:boolean"/><xs:element name="Found" type="xs:date"/></xs:choice>
+              <xs:element name="Plan" type="p:Plan" minOccurs="0"/>
             </xs:sequence>
             <xs:attribute name="sent" type="xs:date"/>
           </xs:extension></xs:complexContent>
