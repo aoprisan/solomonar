@@ -22,6 +22,8 @@ priv struct Operation {
     priv login: bool
     /// The message and the part of its one SOAP header.
     priv header: Option<(solomonar.Name, str)>
+    /// Why its bindings cannot be followed, which matters only if it is asked for.
+    priv refused: Option<str>
 }
 
 /// Which end of the calls to write.
@@ -50,15 +52,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         if !f.name.is_named(XSD, "schema") { fail Refused { why: "an imported file is not a schema: it starts with `${f.name.local}`" } }
         add_schema(mut g, f)?
     }
-    let logins: Vec<str> = []
-    for c in root.children {
-        if !c.name.is_named(POLICY, "Policy") { continue }
-        if shape(c)? != LOGIN { fail Refused { why: "it has a policy other than the one known here, HTTPS with a user name, a password and a timestamp; a person has to read it first" } }
-        logins.push("#${open(c)?.attr(solomonar.WSU_NS, "Id") ?? ""}")
-    }
-    let operations: Vec<Operation> = []
-    for b in children(root, "binding") { add_binding(mut operations, b, logins)? }
-    if operations.is_empty() { fail Refused { why: "no SOAP binding in this file" } }
+    let operations = operations_of(root)?
     for w in wanted {
         let found = false
         for o in operations { found = found || o.name == w }
@@ -70,6 +64,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         let asked = wanted.is_empty()
         for w in wanted { asked = asked || w == o.name }
         if !asked { continue }
+        if o.refused is .Some(why) { fail Refused { why: why.clone() } }
         let name = snake(o.name)?
         if taken.contains(name) { fail Refused { why: "two operations would be called `$name`" } }
         taken.push(name)
@@ -83,6 +78,41 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         .Client => "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
         .Server => write_server(g, server, namespace_name)
     }
+}
+
+/// A line for each operation that says whether `generate` can write it, or why not.
+pub fn list(wsdl: [u8], schemas: [Vec<u8>]) -> str fails { Refused } {
+    let out = ""
+    let good: Vec<str> = []
+    let all = operations_of(open(whole(wsdl)?)?)?
+    for o in all {
+        let name = one_line(o.name)
+        let answer = match (try generate(wsdl, schemas, "a", [o.name.clone()])) {
+            .Ok(_) => {
+                good.push(o.name.clone())
+                "yes, SOAP ${o.versions}${if o.login { ", with a login" } else { "" }}${if o.header is .Some(_) { ", with a header" } else { "" }}"
+            }
+            .Err(e) => "no, ${one_line(std.text.replace(e.why, "operation `${o.name}`: ", ""))}"
+        }
+        out.push("$name: $answer\n")
+    }
+    out.push("${good.len()} of ${all.len()} operations can be written.\n")
+    if good.len() > 1 { if (try generate(wsdl, schemas, "a", good)) is .Err(e) { out.push("Not all of these at once: ${one_line(e.why)}\n") } }
+    out
+}
+
+/// The operations of all SOAP bindings.
+priv fn operations_of(root: solomonar.Element) -> Vec<Operation> fails { Refused } {
+    let logins: Vec<str> = []
+    for c in root.children {
+        if !c.name.is_named(POLICY, "Policy") { continue }
+        if shape(c)? != LOGIN { fail Refused { why: "it has a policy other than the one known here, HTTPS with a user name, a password and a timestamp; a person has to read it first" } }
+        logins.push("#${open(c)?.attr(solomonar.WSU_NS, "Id") ?? ""}")
+    }
+    let out: Vec<Operation> = []
+    for b in children(root, "binding") { add_binding(mut out, b, logins)? }
+    if out.is_empty() { fail Refused { why: "no SOAP binding in this file" } }
+    out
 }
 
 /// A file as one element.
@@ -159,42 +189,46 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment, logins: [str
         if !login { fail Refused { why: "binding `$name`: its policy `$uri` is not in this file" } }
     }
     for o in children(e, "operation") {
-        let op = open(o)?
-        let local = op.attr("", "name") ?? { fail Refused { why: "binding `$name`: an operation without a name" } }
-        let at = "operation `$local`"
-        let (action, own_style) = if soap_child(op, "operation") is .Some(x) {
-            let a = open(x)?
-            (a.attr("", "soapAction") ?? "", a.attr("", "style") ?? style.clone())
-        } else {
-            ("", style.clone())
-        }
-        if own_style != "document" { fail Refused { why: "$at: style `$own_style` is not supported, only document/literal" } }
-        let header: Option<(solomonar.Name, str)> = .None
-        for side in ["input", "output"] {
-            for s in children(op, side) {
-                for part in open(s)?.children {
-                    if part.name.uri == WSDL && part.name.local == "documentation" { continue }
-                    let ours = part.name.uri == SOAP11 || part.name.uri == SOAP12
-                    let is_header = ours && part.name.local == "header" && side == "input"
-                    if !is_header && !(ours && part.name.local == "body") { fail Refused { why: "$at: `${part.name.local}` in its $side is not supported" } }
-                    let p = open(part)?
-                    let encoding = p.attr("", "use") ?? "literal"
-                    if encoding != "literal" { fail Refused { why: "$at: use `$encoding` is not supported, only document/literal" } }
-                    if !is_header { continue }
-                    if header is .Some(_) { fail Refused { why: "$at: more than one header is not supported" } }
-                    header = .Some((resolve(part, p.attr("", "message") ?? "", at)?, p.attr("", "part") ?? ""))
-                }
-            }
-        }
+        let local = open(o)?.attr("", "name") ?? { fail Refused { why: "binding `$name`: an operation without a name" } }
+        let found = Operation { name: local.clone(), port_type: port_type.clone(), action: "", versions: version.clone(), login, header: .None, refused: .None }
+        read_bound(mut found, open(o)?, style) catch { Refused { why } => found.refused = .Some("operation `$local`: $why") }
         let known = false
         for i in 0..all.len() {
             if all[i].name != local || all[i].port_type != port_type { continue }
-            if all[i].action != action { fail Refused { why: "$at: its bindings have different actions" } }
-            if all[i].header != header || all[i].login != login { fail Refused { why: "$at: its bindings have different headers or policies" } }
-            if !all[i].versions.contains(version) { all[i].versions.push(" and $version") }
             known = true
+            if found.refused is .Some(why) { all[i].refused = .Some(why.clone()) }
+            else if all[i].action != found.action { all[i].refused = .Some("operation `$local`: its bindings have different actions") }
+            else if all[i].header != found.header || all[i].login != login { all[i].refused = .Some("operation `$local`: its bindings have different headers or policies") }
+            if !all[i].versions.contains(version) { all[i].versions.push(" and $version") }
         }
-        if !known { all.push(Operation { name: local.clone(), port_type: port_type.clone(), action, versions: version.clone(), login, header }) }
+        if !known { all.push(found) }
+    }
+}
+
+/// Fills in what the binding says about one operation.
+priv fn read_bound(mut o: Operation, e: solomonar.Element, style: str) fails { Refused } {
+    let own_style = style.clone()
+    if soap_child(e, "operation") is .Some(x) {
+        let a = open(x)?
+        o.action = a.attr("", "soapAction") ?? ""
+        own_style = a.attr("", "style") ?? own_style.clone()
+    }
+    if own_style != "document" { fail Refused { why: "style `$own_style` is not supported, only document/literal" } }
+    for side in ["input", "output"] {
+        for s in children(e, side) {
+            for part in open(s)?.children {
+                if part.name.uri == WSDL && part.name.local == "documentation" { continue }
+                let ours = part.name.uri == SOAP11 || part.name.uri == SOAP12
+                let is_header = ours && part.name.local == "header" && side == "input"
+                if !is_header && !(ours && part.name.local == "body") { fail Refused { why: "`${part.name.local}` in its $side is not supported" } }
+                let p = open(part)?
+                let encoding = p.attr("", "use") ?? "literal"
+                if encoding != "literal" { fail Refused { why: "use `$encoding` is not supported, only document/literal" } }
+                if !is_header { continue }
+                if o.header is .Some(_) { fail Refused { why: "more than one header is not supported" } }
+                o.header = .Some((resolve(part, p.attr("", "message") ?? "", "its header")?, p.attr("", "part") ?? ""))
+            }
+        }
     }
 }
 
