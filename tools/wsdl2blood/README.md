@@ -35,6 +35,10 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
 - **Text with attributes** (`<Weight unit="kg">7</Weight>`) is a struct with the text in `value`.
 - **Left as text:** `xs:time`, `xs:duration`, `xs:token`, `xs:anyURI`, `xs:hexBinary` and the like are a `str`, and the
   field's comment says which. What is in it is for you to read.
+- **Lists, unions and enumerations of numbers** are what they are made of, a list or union as a `str`, and the comment
+  says what may be in it.
+- **Defaults of elements** are in the comment. They stand for an element that is there but empty. In a `str` that is `""`;
+  in any other type it is an error, so loosen the type by hand if a service sends it.
 - **An operation without a reply** (one-way) is a function without a result, made with `solomonar.send`. That it does not
   fail means only that the server took the message.
 - **An `xs:any` after other elements** is a `Vec<solomonar.Fragment>` called `others`, marked `rest: true`. So is the data
@@ -43,8 +47,7 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
 - **`xs:integer`** is an `i64`; a longer number in a reply is an error.
 
 Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, headers
-in replies, an `any` before other elements, attributes with a namespace by `form`, other restrictions of types, defaults
-of elements, and any other WS-Policy or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
+in replies, an `any` before other elements, attributes with a namespace by `form`, other restrictions of types, and any other WS-Policy or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
 - **Declared faults** become types, named above the function. `fault.detail_as<ParcelRefused>()` reads one. It is an
   `Option`, as a server can always give another fault. A fault that cannot be written does not stand in the way of its
