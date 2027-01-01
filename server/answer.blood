@@ -16,6 +16,8 @@ priv struct Reply {
     body: Vec<u8>
     /// Whether to ask for a login with HTTP Basic.
     challenge: bool = false
+    /// After how many seconds to try again, if it says so.
+    retry_s: i64 = 0
 }
 
 priv enum FaultCode { Sender, Receiver, VersionMismatch, MustUnderstand, Security { code: str } }
@@ -117,6 +119,11 @@ priv fn refused(c: Call, why: Refusal) -> Reply {
 }
 
 priv fn denied(v: solomonar.SoapVersion, why: str) -> Reply { fault(v, .Security { code: "FailedAuthentication" }, why) }
+
+/// For a user with too many wrong passwords, whether there is such a user or not.
+priv fn blocked(c: Call, basic: bool, retry_s: i64) -> Reply {
+    if basic { Reply { retry_s, ..plain(429, "$TOO_MANY\n") } } else { denied(c.version, TOO_MANY) }
+}
 
 /// What HTTP Basic has for a login that is missing or wrong, which is no fault.
 priv fn challenge() -> Reply { Reply { challenge: true, ..plain(401, "$WRONG\n") } }

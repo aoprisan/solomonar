@@ -47,7 +47,15 @@ pub layer UsersFromFile(file: str): solomonar.server.Logins needs { std.sys.Fs }
 - **A nonce works once.** It is remembered for ten minutes, longer than any token with it is let in, and then forgotten. The
   memory is of one run of one server: after a restart, or on a second server, a token can be used again while it is fresh.
 - **A password as text can be sent again by whoever sees it**, as can Basic. Only TLS helps against that.
-- Wrong guesses are not limited. Count them in the layer if that matters.
+- **Wrong passwords are limited**, to 20 for a user in 15 minutes (`Settings.wrong_passwords`). Then no login of that user
+  works until the 15 minutes are over, not even a right one.
+  - So whoever knows a user's name can lock that user out, and so can a client that still has the old password. If that is
+    worse for you than the guesses, set a higher number, or 0 for no limit.
+  - It counts by user and not by address, which Blood's HTTP server does not tell. One who tries a single password on many
+    users is not stopped; a proxy in front can do that.
+  - The count is of one run of one server, as with nonces.
+  - Capitals make no other user for the count. A layer of `Logins` that takes still other spellings for the same user gives
+    each of them guesses of its own, so compare names exactly.
 - A login in a header of the service's own: name it in `Operation.headers`, read it with `call.header`, check it in the
   operation.
 
@@ -65,6 +73,7 @@ All in `Settings`:
 | `connections` | 1000 | the next is closed without an answer |
 | `request_ms`, for a request to arrive | 30 s, and no pause over 10 s | 408 |
 | `drain_ms`, for answers after a stop | 10 s | the callers are cut off |
+| `wrong_passwords` of a user in 15 minutes | 20 | 429 with `Retry-After` for Basic, a fault for a token |
 | `nonces` remembered | 100,000 | a fault `Server` or `Receiver` |
 
 Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and 16 MiB for a reply.
@@ -91,6 +100,7 @@ Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and
 | the other SOAP version than the operation's | fault `VersionMismatch`, in the version that it knows |
 | a header that must be understood | fault `MustUnderstand` |
 | no login, or a wrong one, with Basic | 401 |
+| too many wrong passwords for the user, with Basic | 429 |
 | no login, or a wrong, old or repeated one, with a token | fault with a code of WS-Security, such as `FailedAuthentication` |
 
 Faults have the status 500, but 400 for a `Sender` or a login in SOAP 1.2, as the specifications say.

@@ -57,7 +57,7 @@ priv fn short(v: solomonar.SoapVersion) -> str { match v { .V11 => "V11", .V12 =
 
 /// The status, and the fault code and text if there is one.
 priv fn told(r: Received) -> str {
-    let reply = provide { Echoes, Logins.Nobody, InMemory(10), std.sys.Clock.Fixed } { answer(r, solomonar.Limits { max_bytes: 10_000 }) }
+    let reply = provide { Echoes, Logins.Nobody, InMemory(10), Counted(20), std.sys.Clock.Fixed } { answer(r, solomonar.Limits { max_bytes: 10_000 }) }
     let text = std.text.from_utf8_lossy(reply.body)
     let e = (try solomonar.read_envelope(reply.body)).ok() ?? { return "${reply.status} ${reply.content_type}: ${std.text.trim(text)}" }
     assert reply.content_type == (if e.version is .V11 { "text/xml; charset=utf-8" } else { "application/soap+xml; charset=utf-8" })
@@ -139,7 +139,7 @@ test "an operation that refuses" {
         let sender = if v is .V11 { "500 V11 Sender" } else { "400 V12 Sender" }
         assert told(refusing(v, "sender")) == "$sender: no <that> & \"this\""
         assert told(refusing(v, "receiver")) == "500 ${short(v)} Receiver: broken"
-        let reply = provide { Echoes, Logins.Nobody, InMemory(10), std.sys.Clock.Fixed } { answer(refusing(v, "declared"), solomonar.Limits {}) }
+        let reply = provide { Echoes, Logins.Nobody, InMemory(10), Counted(20), std.sys.Clock.Fixed } { answer(refusing(v, "declared"), solomonar.Limits {}) }
         let .Fault { fault } = solomonar.read_envelope(reply.body)?.body else { assert false; return }
         assert fault.message() == "declared" && fault.detail_as<Echo>()? == .Some(Echo { text: "a<b" })
     }
@@ -168,7 +168,7 @@ test "nothing that is sent gets past the checks or traps" {
             }
         }
         let r = Received { content_type: std.text.from_utf8_lossy(kind), soap_action: .Some(std.text.from_utf8_lossy(action)), body }
-        let reply = provide { Echoes, Logins.Nobody, InMemory(10), std.sys.Clock.Fixed } { answer(r, solomonar.Limits {}) }
+        let reply = provide { Echoes, Logins.Nobody, InMemory(10), Counted(20), std.sys.Clock.Fixed } { answer(r, solomonar.Limits {}) }
         // Each reply is plain text with an error status, or an envelope that reads well.
         reply.content_type.starts_with("text/plain") && reply.status == 415 || (try solomonar.read_envelope(reply.body)).is_ok()
     }

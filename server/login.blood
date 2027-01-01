@@ -17,7 +17,8 @@ pub enum Login {
 /// Says who may come in. It runs on the workers as `Operations` does, so it can look in a file or a database, and may
 /// need only what is `shareable`. A service without logins provides `Logins.Nobody`.
 ///
-/// There is no limit on wrong guesses here. To have one, count them in this layer.
+/// `Settings.wrong_passwords` limits the guesses for each user. Capitals make no other user for it, but any other
+/// spelling that this layer takes for the same user gets guesses of its own.
 pub shareable service Logins {
     /// Whether the password is that of `attempt.user`. For an unknown user say `false` too: the two look the same
     /// to the caller then.
@@ -83,6 +84,8 @@ priv struct Denied { code: str, why: str }
 
 /// The same words for an unknown user and a wrong password.
 priv const WRONG: str = "wrong user name or password"
+
+priv const TOO_MANY: str = "too many wrong passwords for this user, try again later"
 
 /// How many seconds a clock may be off, and how old a token may be.
 priv const LEEWAY: i64 = 300
@@ -234,4 +237,76 @@ priv fn shared_memory(max: u64) -> std.sync.Mutex<Memory> { std.sync.Mutex.new(e
 priv layer InMemory(max: u64): Nonces {
     let memory: std.sync.Mutex<Memory> = shared_memory(max)
     fn take(nonce: str, now: i64) -> Use { std.sync.Mutex.with(memory, { mut m => take_once(mut m, nonce, now) }) }
+}
+
+/// How many seconds wrong passwords count, from the first one on.
+priv const GUESSING: i64 = 900
+
+/// How many users are counted at the same time. Anybody can make up names, so there has to be an end to it.
+priv const COUNTED: u64 = 100_000
+
+/// The wrong passwords of each user of late.
+priv struct Tally {
+    /// How many a user may have. 0 for no limit.
+    max: u64
+    /// How many users are remembered.
+    room: u64
+    /// When the first one was, and how many there are since.
+    users: std.Map<str, (i64, u64)>
+    /// Oldest first.
+    order: std.VecDeque<(str, i64)>
+}
+
+priv fn empty_tally(max: u64, room: u64) -> Tally { Tally { max, room, users: std.Map.new(), order: std.VecDeque.new() } }
+
+/// A user's name as the tally has it: as short for a very long one.
+priv fn tally_key(user: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(std.text.ascii_lower_str(std.text.trim(user))))
+    std.enc.base64_str(h.finish(), .Standard)
+}
+
+priv fn forget_old(mut t: Tally, now: i64) {
+    while t.order.front() is .Some(oldest) && oldest.1 + GUESSING <= now {
+        let .Some(old) = t.order.pop_front() else { break }
+        let _ = t.users.remove(old.0)
+    }
+}
+
+/// How many seconds `user` has to wait, or 0.
+priv fn wait_of(mut t: Tally, user: str, now: i64) -> i64 {
+    if t.max == 0 { return 0 }
+    forget_old(mut t, now)
+    match t.users.get_cloned(tally_key(user)) {
+        .Some(had) => if had.1 >= t.max { had.0 + GUESSING - now } else { 0 }
+        .None => 0
+    }
+}
+
+/// Counts a wrong password. A right one takes nothing back: where the real user calls all the time, a guesser would
+/// never get to the limit.
+priv fn count_wrong(mut t: Tally, user: str, now: i64) {
+    if t.max == 0 { return }
+    forget_old(mut t, now)
+    let key = tally_key(user)
+    let (since, count): (i64, u64) = match t.users.get_cloned(key) { .Some(had) => (had.0, had.1), .None => (now, 0) }
+    if count == 0 {
+        // Without room the oldest goes. To refuse instead would let anybody lock everybody out.
+        if t.users.len() >= t.room { if t.order.pop_front() is .Some(old) { let _ = t.users.remove(old.0) } }
+        t.order.push_back((key.clone(), now))
+    }
+    let _ = t.users.insert(key, (since, count + 1))
+}
+
+priv shareable service Guesses {
+    fn wait(user: str, now: i64) -> i64
+    fn wrong(user: str, now: i64)
+}
+
+priv fn shared_tally(max: u64) -> std.sync.Mutex<Tally> { std.sync.Mutex.new(empty_tally(max, COUNTED)) }
+
+priv layer Counted(max: u64): Guesses {
+    let tally: std.sync.Mutex<Tally> = shared_tally(max)
+    fn wait(user: str, now: i64) -> i64 { std.sync.Mutex.with(tally, { mut t => wait_of(mut t, user, now) }) }
+    fn wrong(user: str, now: i64) { std.sync.Mutex.with(tally, { mut t => count_wrong(mut t, user, now) }) }
 }
