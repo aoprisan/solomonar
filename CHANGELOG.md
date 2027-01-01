@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- The MIT licence.
+
 ## 0.2.0
 
 The first version with a tag.

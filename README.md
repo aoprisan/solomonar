@@ -75,3 +75,7 @@ GitHub runs the same for every pull request.
 - [docs/FINDINGS.md](docs/FINDINGS.md): what the toolchain really does, and how it was checked
 - [docs/ENDPOINTS.md](docs/ENDPOINTS.md): the endpoint inventory
 - [fixtures/](fixtures/README.md): what to add, and what to redact first
+
+## Licence
+
+[MIT](LICENSE)
