@@ -8,6 +8,8 @@
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
   wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- `Endpoint.headers`, for HTTP headers of the caller's own, such as a gateway's key. `CallError` has a new case,
+  `BadHeader`.
 - `@solomonar.Xml(rest: true)` keeps the elements after the known ones. wsdl2blood writes it for an `xs:any`, and reads
   `anyAttribute` and the `DataSet` of .NET.
 - `@solomonar.Xml(any_order: true)` reads elements in any order, and wsdl2blood writes it for `xs:all`.

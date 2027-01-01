@@ -12,6 +12,8 @@ pub enum CallError {
     BadAction
     /// A Basic user name with a colon, or a control character in it or in the password.
     BadUserName
+    /// A header of `Endpoint.headers` that HTTP cannot carry, or that is not for the caller to set.
+    BadHeader { name: str }
     /// The system gave no random bytes for a nonce.
     NoRandomness
     BadUrl
@@ -51,7 +53,7 @@ pub enum Sent {
 
 pub fn CallError.sent(e: CallError) -> Sent {
     match e {
-        .Encode { .. } | .BadAction | .BadUserName | .NoRandomness | .BadUrl => .No
+        .Encode { .. } | .BadAction | .BadUserName | .BadHeader { .. } | .NoRandomness | .BadUrl => .No
         .Transport { sent, .. } => sent
         _ => .Yes
     }
@@ -116,6 +118,9 @@ priv fn post<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoint, action
     (reply, secrets)
 }
 
+/// The headers that are made here or by HTTP, so that nothing else may say something different.
+priv const OWN_HEADERS: str = " content-type soapaction content-length transfer-encoding host connection expect upgrade te trailer "
+
 /// The request, and what must not be shown of a reply.
 priv fn build_request<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req, stamp: Stamp) -> (http.ClientRequest, Vec<str>) fails { CallError } {
     // It goes between quotes in a header.
@@ -130,6 +135,13 @@ priv fn build_request<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoin
         e => fail .Encode { error: e }
     }
     let secrets = secrets_of(endpoint.auth)
+    for (_, value) in endpoint.headers {
+        let shown = value.expose()
+        secrets.push("$shown")
+        // `Bearer` and the like are no secret, and a page may show the key without it.
+        let rest = (std.text.find(shown, " ") ?? 0) + 1
+        if rest > 1 && rest < shown.len() { secrets.push(shown[rest..].clone()) }
+    }
     for s in written.secrets { secrets.push(s.clone()) }
     let doc = Writer.into_bytes(move written)
     let credentials = basic_credentials(endpoint.auth)?
@@ -150,6 +162,11 @@ priv fn build_request<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoin
     } catch {
         // Cannot happen: everything put in a header was checked first.
         e => fail .Transport { kind: .InvalidHeader { err: e }, sent: .No }
+    }
+    for (name, value) in endpoint.headers {
+        let lower = std.text.ascii_lower_str(name)
+        if OWN_HEADERS.contains(" $lower ") || headers.contains(name) { fail .BadHeader { name: name.clone() } }
+        headers.append(name, value.expose()) catch { _ => fail .BadHeader { name: name.clone() } }
     }
     let post = http.ClientRequest {
         method: .Post, url: endpoint.url.clone(), headers, body: .Bytes { data: doc },
