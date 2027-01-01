@@ -69,6 +69,14 @@ Package {
 
 Then run `blood pkg lock`. Types with an `xs:decimal` also need `Dep { name: "decimal", source: .Blood }`.
 
+**To try it against a server on your own machine**, let Blood's HTTP client use plain HTTP and private addresses. It refuses
+both unless told, with `RequestError.Insecure` or `RequestError.PrivateAddress`. Only for tests, as a password would go out
+unprotected:
+
+```blood
+http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true))
+```
+
 ## Working on it
 
 Needs Blood 0.0.30 (pinned in `workspace.blood`), Clang 16+ (18+ on Linux arm64), `openssl` for the tests, and [just](https://just.systems).

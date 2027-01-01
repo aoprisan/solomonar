@@ -68,7 +68,15 @@ This is for [solomonar.server](../../server/README.md). It has the types; `Handl
 operation; and `Offered`, a layer that has the server call them. You write a layer of `Handlers` in a file of its own, so the
 code can be written anew when the WSDL changes. The compiler then says which functions are missing or no longer fit.
 
-For `SetValve` of the made-up [valves.wsdl](../../fixtures/synthetic/valves.wsdl), a whole `main.blood`:
+As an example, take the operation `SetValve` of the made-up [valves.wsdl](../../fixtures/synthetic/valves.wsdl). Run this in a
+clone of solomonar, with the folder `valve_service` next to it. Without `SetValve` at the end it writes code for every operation
+of the file, and the program below does not fit that:
+
+```bash
+blood run wsdl2blood.main -- --handlers fixtures/synthetic/valves.wsdl valve_service SetValve > ../valve_service/service.blood
+```
+
+Then this is a whole `main.blood`:
 
 ```blood
 namespace valve_service
