@@ -1,0 +1,64 @@
+/// The older encodings. What is expected comes from Python's codecs.
+namespace solomonar
+
+priv fn in_old(name: str, letters: [u8], charset: str = "") -> Option<str> {
+    let doc = std.bytes.Bytes.new()
+    doc.push_str("<?xml version=\"1.0\" encoding='$name' ?><a>")
+    doc.push_bytes(letters)
+    doc.push_str("</a>")
+    match to_utf8(std.bytes.Bytes.into_vec(move doc), charset) {
+        .Some(utf8) => .Some((open_document(utf8, Limits {}) ?? { assert false; return .None }).text)
+        .None => .None
+    }
+}
+
+test "letters in the older encodings" {
+    let cases: Vec<(str, Vec<u8>, str)> = [
+        ("ISO-8859-1", [0xE9, 0x20, 0xFF, 0x20, 0xDF, 0x20, 0xA3], "é ÿ ß £"),
+        ("windows-1252", [0x80, 0x20, 0x93, 0xE9, 0x94, 0x20, 0x8C], "€ “é” Œ"),
+        ("ISO-8859-2", [0xE3, 0xE2, 0xEE, 0x20, 0xAA, 0x20, 0xFE, 0x20, 0xF5, 0x20, 0xA3, 0x20, 0xFF], "ăâî Ş ţ ő Ł ˙"),
+        ("windows-1250", [0xE3, 0xE2, 0xEE, 0x20, 0xAA, 0x20, 0xFE, 0x20, 0xF5, 0x20, 0xA3, 0x20, 0xFF, 0x20, 0x84, 0x80, 0x94, 0x20, 0xBE], "ăâî Ş ţ ő Ł ˙ „€” ľ"),
+    ]
+    for (name, letters, want) in cases {
+        assert in_old(name, letters) == .Some(want.clone()) && in_old(std.text.ascii_lower_str(name), letters, name) == .Some(want.clone())
+    }
+}
+
+test "every letter of each table" {
+    // How many letters there are from 0x80, and a sum that changes if two of them change places.
+    for (name, count, sum) in [
+        ("windows-1252", 123u64, 3848556u64),
+        ("ISO-8859-2", 96u64, 2283060u64),
+        ("windows-1250", 123u64, 4348002u64),
+    ] {
+        let (n, total): (u64, u64) = (0, 0)
+        for at in 0x80u64..0x100 {
+            // The letter after it keeps the two from being good UTF-8 by chance.
+            let .Some(text) = in_old(name, [at.to_u8(), 'x', 0xE9]) else { continue }
+            let c: u32 = [c for c in text.chars()][0]
+            n += 1
+            total += c.to_u64() * (at - 0x7F)
+        }
+        assert n == count && total == sum
+    }
+}
+
+test "what is not converted" {
+    // UTF-8 under another name, a byte that is no letter, and names that disagree.
+    assert in_old("ISO-8859-1", [0xC3, 0xA9]) is .None && in_old("windows-1252", [0x81, 0xE9]) is .None && in_old("windows-1250", [0x83, 0xE9]) is .None && in_old("ISO-8859-2", [0x85, 0xE9]) is .None
+    assert in_old("utf-8", [0xE9], "iso-8859-1") is .None && in_old("iso-8859-1", [0xE9], "utf-8") is .None && in_old("iso-8859-1", [0xE9], "iso-8859-2") is .None
+    assert in_old("utf-8", [0xE9]) is .None && in_old("koi8-r", [0xE9]) is .None
+    // Without a declaration, what came from outside counts.
+    assert to_utf8([0x3C, 0x61, 0xE9], "latin1") == .Some(std.bytes.of_str("<a\u{e9}")) && to_utf8([0x3C, 0x61, 0xE9]) is .None
+    for odd in ["", "<?xml", "<?xml encoding", "<?xml encoding?>", "<?xml encoding=\"latin1?>", "<?xml encoding=latin1?>", "<?xml version=\"1.0\"?><a encoding=\"latin1\"/>"] { assert to_utf8(std.bytes.of_str(odd)) is .None }
+    // Plain ASCII means the same, and only the name has to go.
+    assert to_utf8(std.bytes.of_str("<?xml version=\"1.0\" encoding=\"latin1\"?><a/>")) == .Some(std.bytes.of_str("<?xml version=\"1.0\"                  ?><a/>"))
+}
+
+test "any bytes at all can be asked about" {
+    verify.property(seed: 81, trials: 500) { mut t =>
+        let doc = std.bytes.of_str(["", "<?xml encoding=\"latin1\"?>", "<?xml version='1.0' encoding='windows-1250", "<?xml "][t.pick(4)])
+        for _ in 0..t.pick(40) { doc.push(t.draw<u8>()) }
+        match to_utf8(doc, ["", "latin2"][t.pick(2)]) { .Some(utf8) => utf8.len() >= doc.len(), .None => true }
+    }
+}

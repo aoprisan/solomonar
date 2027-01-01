@@ -28,7 +28,7 @@ pub enum Trouble {
     HangUp
 }
 
-pub const BEHAVIOURS: [str; 13] = ["ok", "fault", "html", "error-status", "other-version", "unknown-header", "signed", "malformed", "latin1", "slow", "cut", "hang-up", "big"]
+pub const BEHAVIOURS: [str; 14] = ["ok", "fault", "html", "error-status", "other-version", "unknown-header", "signed", "malformed", "latin1", "wrong-charset", "slow", "cut", "hang-up", "big"]
 
 /// What the server stands in for.
 pub trait Service {
@@ -183,8 +183,16 @@ priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, body: str
         "signed" => soap(v, 200, envelope(v, std.text.replace(header_of(true, now), "</w:Security>", "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/></w:Security>"), body))
         "malformed" => soap(v, 200, std.text.replace(envelope(v, "", body), "</soap:Body>", ""))
         "latin1" => {
-            let page = std.bytes.of_str(std.text.replace(envelope(v, "", body), "encoding=\"utf-8\"", "encoding=\"iso-8859-1\""))
+            let page: Vec<u8> = []
+            for c in std.text.replace(envelope(v, "", body), "encoding=\"utf-8\"", "encoding=\"iso-8859-1\"").chars() {
+                let u: u32 = c
+                page.push(if u < 0x100 { u.to_u8() } else { '?' })
+            }
             Reply { content_type: "${kind_of(v)}; charset=iso-8859-1", body: page, ..ok }
+        }
+        "wrong-charset" => {
+            let page = std.text.replace(envelope(v, "", body), "</soap:Envelope>", "<!-- \u{e9} --></soap:Envelope>")
+            Reply { content_type: "${kind_of(v)}; charset=iso-8859-1", body: std.bytes.of_str(page), ..ok }
         }
         "slow" => Reply { trouble: .Slow { millis: 1500 }, ..ok }
         "cut" => Reply { trouble: .Cut, ..ok }

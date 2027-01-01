@@ -117,7 +117,8 @@ test "replies that are not what they should be" {
                 // The client knows a Timestamp, but does not pass over a signature.
                 assert ask(at(base, "/token/signed", a_token(.Text), v)) is .Err(.NotUnderstood { headers, .. }) && headers[0].local == "Security"
                 assert ask(at(base, "/open/malformed", .Anonymous, v)) is .Err(.Malformed { .. })
-                assert ask(at(base, "/open/latin1", .Anonymous, v)) is .Err(.Malformed { error: .UnsupportedEncoding { .. }, .. })
+                assert (try read_meter(at(base, "/open/latin1", .Anonymous, v), ReadMeter { serial: "caf\u{e9}", since: .None })) is .Ok(r) && r.serial == "caf\u{e9}"
+                assert ask(at(base, "/open/wrong-charset", .Anonymous, v)) is .Err(.Malformed { error: .UnsupportedEncoding { .. }, .. })
             }
         }?
     }

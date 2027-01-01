@@ -360,6 +360,15 @@ test "a charset in the header outranks the document, where it matters" {
         }
         answer(200, "text/xml; charset=iso-8859-1", env(.V11, REPLY))
         assert ask(plain(.V11)).is_ok()
+        // Converted, this is over the limit, but what came is not.
+        let old = std.bytes.of_str(env(.V11, std.text.replace(REPLY, "A-1", "~".repeat(50))))
+        for i in 0..old.len() { if old[i] == '~' { old[i] = 0xE3 } }
+        http.ClientStubCtrl.clear_routes()
+        let headers = http.ClientHeaders.new()
+        headers.set("Content-Type", "text/xml; charset=iso-8859-2")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: URL }, 200, headers, old.clone()))
+        let tight = Endpoint { limits: Limits { max_bytes: old.len() }, ..plain(.V11) }
+        assert ask(tight) is .Ok(r) && r.serial == "\u{103}".repeat(50)
     }
 }
 

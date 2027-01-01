@@ -123,8 +123,12 @@ Everything written back was valid, and booleans, numbers and base64 kept their v
   overrules it.
 - A fault wins over the status, the version and headers that must be understood. An ordinary reply
   under a non-2xx status is `BadStatus`, not accepted.
-- `charset` in the HTTP header is honoured by refusing encodings other than UTF-8, unless the body is
-  plain ASCII.
+- A reply in ISO-8859-1, ISO-8859-2, windows-1250 or windows-1252 is converted, going by the `charset` in the HTTP header
+  or else by the XML declaration. ISO-8859-1 is read as windows-1252, as browsers do. Any other encoding is refused,
+  unless the body is plain ASCII and only the HTTP header says so.
+- Where the two name different encodings, or the bytes are good UTF-8 in spite of the name, the reply is refused. It is
+  often only the name that is wrong, but a wrong guess would change letters without an error. The specification
+  would have the HTTP header win. Requests are always in UTF-8.
 - `mustUnderstand` headers in replies fail the call unless listed in `Endpoint.understood`. Servers with
   WS-Security may well send a `wsse:Security` header like that; nothing here verifies one.
 - Errors never hold the URL, whose query may hold a key. Excerpts hide the password as sent, XML-escaped

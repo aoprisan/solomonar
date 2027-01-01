@@ -36,7 +36,8 @@ password as text or as a digest. A nonce works once. After a UsernameToken the r
 | `unknown-header` | a header that has to be understood and is not known |
 | `signed` | a Timestamp and a signature, which the client must not pass over |
 | `malformed` | a missing end tag |
-| `latin1` | a claim to be ISO-8859-1 |
+| `latin1` | the reply in ISO-8859-1 |
+| `wrong-charset` | the reply in UTF-8, with a claim to be in ISO-8859-1 |
 | `slow` | the reply, after 1.5 seconds |
 | `cut` | half of the reply, then the connection ends |
 | `hang-up` | no answer at all |
