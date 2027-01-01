@@ -302,6 +302,18 @@ mistakes the tests missed 2: one showed a missing test, the other a line that di
 **How it was checked:** `fixtures/synthetic/parcels.wsdl` is made up. Its code is checked in, and a request and a reply of
 its stand-in were valid by libxml2. The code for WSDLs read before is the same to the byte. Not checked: a real service with such types.
 
+## Choices made for `xs:choice`
+
+- **An enum of its own, in a field of the struct.** Optional fields, one for each element, would let a caller fill in two,
+  and lose the order where a choice comes many times.
+- **`Choice` is a trait beside `Xml`**, because it is no element: it stands among the elements around it.
+- **Left out:** a choice between sequences, and elements in a choice that may be missing or repeated. An enum could
+  hold both, but none was needed yet.
+- Blood passes a derive the annotations of its own trait only, so a variant's name is in `@solomonar.Choice(name: ..)`.
+
+**How it was checked:** the made-up parcels got three choices. libxml2 found requests and replies valid.
+Not checked: a real service with one.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

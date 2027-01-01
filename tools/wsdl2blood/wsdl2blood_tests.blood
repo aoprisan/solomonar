@@ -246,6 +246,13 @@ test "what is not understood is refused by name" {
             ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "<xs:complexContent>", "<xs:complexContent mixed=\"true\">"), "`mixed=\"true\"`"),
             ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "complexContent", "simpleContent"), "`m:Reading` is not only text"),
             ("<xs:complexType/>", "<xs:complexType><xs:simpleContent><xs:restriction base=\"xs:int\"/></xs:simpleContent></xs:complexType>", "only an extension is supported in `simpleContent`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice/></xs:complexType>", "Ping: a `choice` of nothing"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:sequence/></xs:choice></xs:complexType>", "Ping: `sequence` in a `choice`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:choice minOccurs=\"0\"/></xs:choice></xs:complexType>", "Ping: a `choice` in a `choice`: `minOccurs=\"0\"`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice maxOccurs=\"many\"><xs:element name=\"a\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: maxOccurs=\"many\""),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/></xs:choice></xs:complexType>", "Ping/a: `minOccurs=\"0\"` in a `choice`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\"/><xs:element name=\"A\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: two of its elements would be called `A`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:choice><xs:element name=\"a\" type=\"xs:int\"/></xs:choice><xs:element name=\"choice\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "two of its parts would be called `choice`"),
             ("<xs:complexType/>", "<xs:complexType><xs:anyAttribute/></xs:complexType>", "Ping: `anyAttribute`"),
             ("<xs:complexType/>", "<xs:complexType><xs:group/></xs:complexType>", "a `group` without a name"),
             ("<xs:complexType/>", "<xs:complexType><xs:group ref=\"m:Gone\"/></xs:complexType>", "Ping: group `Gone`"),
@@ -311,6 +318,21 @@ test "attributes of one name, secrets, and a reference with a value of its own" 
         assert got.contains("text: true) pub value: std.Redacted<str>\n") && got.contains("value: std.Redacted.new(\"text\"),") && got.contains("text: true) pub value: str\n")
         assert got.contains("pub kind: Option<PingPasswordKind>") && got.contains("pub kind: Option<PingBKind>") && got.contains("(text: \"two\") Two")
         assert got.contains("it means `5`")
+    }
+}
+
+test "the sample of a choice ends if it can" {
+    provide { std.sys.SystemFs } {
+        let node = "<xs:complexType name=\"Node\"><xs:choice><xs:element name=\"again\" type=\"m:Node\"/><xs:element name=\"end\" type=\"m:End\"/><xs:element name=\"at\" type=\"xs:time\"/></xs:choice></xs:complexType><xs:complexType name=\"End\"><xs:sequence><xs:element name=\"password\" type=\"xs:string\"/></xs:sequence></xs:complexType>"
+        let got = sample("<xs:element name=\"top\" type=\"m:Node\"/>", node)?
+        assert got.contains("        choice: .End(End.sample()),\n") && got.contains("priv fn End.sample()") && got.contains("@derive(Show, solomonar.Choice)\n")
+        assert got.contains("    /// Not checked: that it is an xs:time.\n    @solomonar.Choice(name: \"at\") At { value: str }\n")
+        // `Pair` is always in a `Tree`, which can do without one.
+        let tree = "<xs:complexType name=\"Tree\"><xs:sequence><xs:element name=\"pair\" type=\"m:Pair\" minOccurs=\"0\"/></xs:sequence></xs:complexType><xs:complexType name=\"Pair\"><xs:choice maxOccurs=\"2\"><xs:element name=\"left\" type=\"m:Tree\"/><xs:element name=\"right\" type=\"m:Tree\"/></xs:choice></xs:complexType>"
+        let got = sample("<xs:element name=\"top\" type=\"m:Tree\"/><xs:element name=\"pair\" type=\"m:Pair\"/>", tree)?
+        assert got.contains("        pair: .None,\n") && got.contains("        choice: [.Left(Tree.sample())],\n") && got.contains("    /// Not checked: 1 to 2 times.\n    @solomonar.Xml(choice: true) pub choice: Vec<PairChoice>\n")
+        let got = sample("<xs:choice minOccurs=\"0\"><xs:element name=\"a\" type=\"m:Ping2\"/></xs:choice>", "<xs:complexType name=\"Ping2\"><xs:choice minOccurs=\"0\"><xs:element name=\"a\" type=\"m:Ping2\"/></xs:choice></xs:complexType>")?
+        assert got.contains("        choice: .Some(.A(Ping2.sample())),\n") && got.contains("        choice: .None,\n")
     }
 }
 

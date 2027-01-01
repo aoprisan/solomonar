@@ -270,3 +270,63 @@ test "a secret is remembered wherever it is written" {
     assert w.secrets == ["one", "two", "three"]
     assert std.text.from_utf8_lossy(w.into_bytes()) == "<Ticket password=\"one\" old=\"two\">three</Ticket>"
 }
+
+@derive(Eq, Show, Choice)
+@solomonar.Choice(ns: "urn:a")
+priv enum Receiver {
+    Person { value: Weight }
+    @solomonar.Choice(name: "LockerId") Locker { value: Nillable<str> }
+    @solomonar.Choice(ns: "", name: "Person") Plain(u8)
+}
+
+@derive(Eq, Show, Xml)
+@solomonar.Xml(ns: "urn:a")
+priv struct Delivery {
+    before: Option<u8>
+    @solomonar.Xml(choice: true) to: Receiver
+    between: Option<u8>
+    @solomonar.Xml(choice: true) then: Vec<Receiver>
+    after: Option<u8>
+    @solomonar.Xml(choice: true) last: Option<Receiver>
+}
+impl Message for Delivery { fn element() -> Name { Name { uri: "urn:a", local: "Delivery" } } }
+
+priv fn delivery(inside: str) -> Result<Delivery, DecodeError> { try decode<Delivery>(Fragment { name: Delivery.element(), xml: "<Delivery xmlns=\"urn:a\" xmlns:i=\"$XSI_NS\">$inside</Delivery>" }) }
+
+test "a choice is one of its elements" {
+    let plain = "<Person xmlns=\"\">5</Person>"
+    let locker = "<LockerId>L</LockerId>"
+    assert delivery(plain) == .Ok(Delivery { before: .None, to: .Plain(5), between: .None, then: [], after: .None, last: .None })
+    let all = delivery("<before>1</before>$locker<between>2</between>$plain$locker$plain<after>3</after><LockerId i:nil=\"1\"/>")?
+    assert all.to == .Locker(.Value("L")) && all.then == [.Plain(5), .Locker(.Value("L")), .Plain(5)] && all.last == .Some(.Locker(.Nil))
+    assert decode<Delivery>(sent(all)?)? == all
+    let heavy = Delivery { to: .Person(Weight { value: decimal.Decimal.parse("2")?, unit: .Some("kg") }), ..all.clone() }
+    assert sent(heavy)?.xml.contains("<Person unit=\"kg\">2</Person><between>") && decode<Delivery>(sent(heavy)?)? == heavy
+    // A list takes all that it can, and a place for one takes one.
+    assert delivery("$plain$locker$plain") is .Ok(d) && d.then.len() == 2 && d.last is .None
+    assert delivery("$plain<after>3</after>$plain$locker") is .Err(.UnexpectedElement { path: "Delivery", .. })
+    let names = "Delivery/(Person|LockerId|Person)"
+    assert delivery("") == .Err(.Missing { path: names.clone(), found: .None })
+    assert delivery("<between>2</between>") == .Err(.Missing { path: names, found: .Some(Name { uri: "urn:a", local: "between" }) })
+    assert delivery("<Person xmlns=\"\">x</Person>") == .Err(.BadValue { path: "Delivery/Person", expected: "xs:unsignedByte" })
+}
+
+priv fn choice_refusal(header: Vec<std.meta.AttrArg>, variants: Vec<(str, Vec<std.meta.AttrArg>, Vec<std.meta.Field>)>) -> str {
+    let s = schema_of(header, [])
+    s.defs[0].shape = .Enum { linear: false, variants: [std.meta.Variant { name: n.clone(), fields: f.clone(), attrs: a.clone() } for (n, a, f) in variants] }
+    match derive_choice(s) { .Refuse { field, reason } => "$field: $reason", _ => "derived" }
+}
+
+test "what is no choice does not compile" {
+    assert choice_refusal([an_ns()], [("A", [], [a_str()]), ("B", [], [a_str()])]) == "derived"
+    assert choice_refusal([an_ns()], []) == ": a choice needs something to choose"
+    assert choice_refusal([], [("A", [], [a_str()])]).starts_with(": say which namespace")
+    assert choice_refusal([an_ns(), str_attr("name", "x")], [("A", [], [a_str()])]) == ": `name` belongs on a variant"
+    assert choice_refusal([an_ns()], [("A", [], [])]).starts_with("A: a variant of a choice has one field")
+    assert choice_refusal([an_ns()], [("A", [], [a_str(), of_b()])]).starts_with("A: a variant of a choice has one field")
+    assert choice_refusal([an_ns()], [("A", [str_attr("name", "1")], [a_str()])]) == "A: `1` is not an XML name"
+    assert choice_refusal([an_ns()], [("A", [], [a_str()]), ("B", [str_attr("name", "A")], [a_str()])]) == "B: `A` is there twice"
+    assert choice_refusal([an_ns()], [("A", [], [a_str()]), ("B", [str_attr("name", "A"), str_attr("ns", "")], [a_str()])]) == "derived"
+    let as_choice = std.meta.AttrArg { key: "choice", value: .Bool { value: true } }
+    assert derive_refusal([an_ns()], [a_field("c", 0, [as_choice, str_attr("name", "x")])]) == "c: the names of a choice are on its variants"
+}

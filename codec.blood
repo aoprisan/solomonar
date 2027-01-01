@@ -33,6 +33,26 @@ pub trait Message {
     fn element() -> Name
 }
 
+/// One of several elements that stand in the same place (`xs:choice`). A struct holds one in a field marked
+/// `@solomonar.Xml(choice: true)`, as `T`, `Option<T>` or `Vec<T>`.
+///
+/// `@derive(solomonar.Choice)` writes it for an enum with one field in each variant, the element's type:
+///
+///     @derive(solomonar.Choice)
+///     @solomonar.Choice(ns: "urn:example:parcels")
+///     pub enum Receiver {
+///         @solomonar.Choice(name: "Person") Person { value: Person }
+///         @solomonar.Choice(name: "LockerId") Locker { value: str }
+///     }
+@deriver(solomonar.derive_choice, attrs: solomonar.ChoiceAttrs)
+pub trait Choice {
+    fn write_choice(x: Self, mut w: Writer) fails { EncodeError }
+    /// Nothing, and nothing read, if the next element is none of them.
+    fn read_choice(mut c: Cursor) -> Option<Self> from {} fails { DecodeError }
+    /// The names of the elements, for errors: `Person|LockerId`.
+    fn choices() -> str
+}
+
 /// An element that may say it has no value.
 @derive(Copy, Eq, Show)
 pub enum Nillable<T> {
@@ -113,7 +133,24 @@ pub fn Cursor.list<T: Xml>(mut c: Cursor, uri: str, local: str) -> Vec<T> fails 
     out
 }
 
-/// Whether the next child has this name; for `xs:choice`.
+/// A choice that has to be there.
+pub fn Cursor.choice<T: Choice>(mut c: Cursor) -> T fails { DecodeError } {
+    if T.read_choice(mut c)? is .Some(x) { return x }
+    let found: Option<Name> = if c.ahead is .Child { name, .. } { .Some(name.clone()) } else { .None }
+    fail .Missing { path: path_to(c, "(${T.choices()})"), found }
+}
+
+/// A choice that may be absent.
+pub fn Cursor.optional_choice<T: Choice>(mut c: Cursor) -> Option<T> fails { DecodeError } { T.read_choice(mut c)? }
+
+/// Every choice that follows, in the order they came.
+pub fn Cursor.choices<T: Choice>(mut c: Cursor) -> Vec<T> fails { DecodeError } {
+    let out: Vec<T> = []
+    while T.read_choice(mut c)? is .Some(x) { out.push(x) }
+    out
+}
+
+/// Whether the next child has this name.
 pub fn Cursor.next_is(mut c: Cursor, uri: str, local: str) -> bool fails { DecodeError } {
     look_ahead(mut c)?
     c.ahead is .Child { name, .. } && name.is_named(uri, local)

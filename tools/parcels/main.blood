@@ -38,6 +38,8 @@ priv fn Parcel.sample() -> Parcel fails { soapserver.Refusal } {
         pickup: "10:00:00",
         weight: .Value(Weight.sample()?),
         address: Address.sample(),
+        choice: [.Scanned(soapserver.value("2026-12-31T10:00:00Z")?)],
+        choice2: .Some(.Lost(true)),
         version: .Some("2"),
         id_attr: "id",
         sent: .Some(soapserver.value("2026-12-31")?),
@@ -86,6 +88,21 @@ pub struct Weight {
     @solomonar.Xml(name: "value", attr: true) pub value_attr: Option<i32>
 }
 
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Person {
+    @solomonar.Xml(name: "Name") pub name: str
+    @solomonar.Xml(name: "Pin") pub pin: str
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum SendParcelChoice {
+    @solomonar.Choice(name: "Person") Person { value: Person }
+    @solomonar.Choice(name: "LockerId") LockerId { value: i32 }
+    @solomonar.Choice(name: "Address", ns: "urn:example:addresses") Address { value: Address }
+}
+
 @derive(Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
 pub struct SendParcel {
@@ -93,12 +110,41 @@ pub struct SendParcel {
     @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Vec<Address>
     @solomonar.Xml(name: "Weight") pub weight: Weight
     @solomonar.Xml(name: "Remark", ns: "urn:example:addresses") pub remark: Option<solomonar.Nillable<str>>
+    @solomonar.Xml(choice: true) pub choice: SendParcelChoice
     @solomonar.Xml(name: "password", attr: true) pub password: Option<std.Redacted<str>>
     @solomonar.Xml(name: "lang", attr: true, ns: "http://www.w3.org/XML/1998/namespace") pub lang: Option<str>
 }
 
 impl solomonar.Message for SendParcel {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "SendParcel" } }
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum BoxChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Box {
+    @solomonar.Xml(choice: true) pub choice: BoxChoice
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum ParcelChoice {
+    @solomonar.Choice(name: "Scanned") Scanned { value: solomonar.DateTime }
+    @solomonar.Choice(name: "Note") Note { value: solomonar.Nillable<str> }
+    @solomonar.Choice(name: "Inner") Inner { value: Box }
+}
+
+@derive(Copy, Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum ParcelChoice2 {
+    @solomonar.Choice(name: "Lost") Lost { value: bool }
+    @solomonar.Choice(name: "Found") Found { value: solomonar.Date }
 }
 
 @derive(Eq, Show, solomonar.Xml)
@@ -109,6 +155,8 @@ pub struct Parcel {
     @solomonar.Xml(name: "Pickup") pub pickup: str
     @solomonar.Xml(name: "Weight") pub weight: solomonar.Nillable<Weight>
     @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Address
+    @solomonar.Xml(choice: true) pub choice: Vec<ParcelChoice>
+    @solomonar.Xml(choice: true) pub choice2: Option<ParcelChoice2>
     /// Always `2`, which is not checked.
     @solomonar.Xml(name: "version", attr: true) pub version: Option<str>
     /// Not checked: maxLength.
