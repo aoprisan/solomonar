@@ -62,3 +62,24 @@ test "any bytes at all can be asked about" {
         match to_utf8(doc, ["", "latin2"][t.pick(2)]) { .Some(utf8) => utf8.len() >= doc.len(), .None => true }
     }
 }
+
+test "a damaged declaration is an answer, not a crash" {
+    verify.property(seed: 83, trials: 3000) { mut t =>
+        let doc = std.bytes.of_str(["<?xml version='1.0' encoding='latin1' standalone='yes'?><a>\u{e9}</a>", "<?xml encoding=\"windows-1250\"?>"][t.pick(2)])
+        for _ in 0..1 + t.pick(4) { doc[t.pick(doc.len())] = [0xE9u8, 0x80, 0x22, 0x27, 0x3D, 0x3F, 0x3E, t.draw<u8>()][t.pick(8)] }
+        let cut = doc[..t.pick(doc.len() + 1)].to_vec()
+        match to_utf8(cut, ["", "latin1"][t.pick(2)]) { .Some(utf8) => (try std.text.from_utf8(utf8)) is .Ok(_), .None => true }
+    }
+}
+
+test "a declaration with other letters in it" {
+    // Each of these takes three bytes as U+FFFD, which must not move the places that are looked at.
+    for (before, after) in [("<?xml ", "encoding?>"), ("<?xml ", "encoding=\"latin1\"?>"), ("<?xml ", "encoding=\"latin1\"?><a/>"), ("<?xml encoding", "=\"latin1\"?>"), ("<?xml encoding=\"", "latin1\"?>")] {
+        for n in 1u64..60 {
+            let doc = std.bytes.of_str(before)
+            for _ in 0..n { doc.push(0xE9) }
+            doc.push_str(after)
+            assert to_utf8(doc) is .None
+        }
+    }
+}

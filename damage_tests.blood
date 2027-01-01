@@ -1,0 +1,42 @@
+/// Good replies with a few bytes changed. What comes of one is an error or a value, and never a crash.
+namespace solomonar
+
+priv const LAIR: str = "<a:Lair xmlns:a='urn:a' xmlns='urn:a' xmlns:b='urn:b' xmlns:i='$XSI_NS'><guard i:nil='true'/><beasts><legs>2</legs></beasts><beasts i:type='b:dragon'><legs>4</legs><b:heads i:type='a:Beast'><legs>1</legs></b:heads></beasts><hidden i:type='b:Beast'><legs>3</legs></hidden></a:Lair>"
+
+priv fn damaged(mut t: std.Tape, good: str) -> Vec<u8> {
+    let doc = std.bytes.of_str(good)
+    for _ in 0..1 + t.pick(3) {
+        let (at, other) = (t.pick(doc.len()), t.pick(doc.len()))
+        doc[at] = match t.pick(4) { 0 => t.draw<u8>(), 1 => doc[other], 2 => [0x3Cu8, 0x3E, 0x3A, 0x22, 0x27, 0x26, 0x2F, 0x20][t.pick(8)], _ => 0xE9 }
+    }
+    doc
+}
+
+test "damaged replies" {
+    let good = "<?xml version='1.0' encoding='latin1'?><e:Envelope xmlns:e='http://schemas.xmlsoap.org/soap/envelope/'><e:Header><x:H xmlns:x='urn:x' e:mustUnderstand='0'/></e:Header><e:Body>$LAIR</e:Body></e:Envelope>"
+    assert (try read_reply<Lair>(plain(.V11), [], 200, "text/xml", std.bytes.of_str(good))) is .Ok(l) && l.beasts.len() == 2
+    let (values, errors): (u64, u64) = (0, 0)
+    verify.property(seed: 84, trials: 4000) { mut t =>
+        let kind = ["text/xml", "text/xml; charset=latin1", "text/xml; charset=windows-1250", "text/html"][t.pick(4)]
+        if (try read_reply<Lair>(plain(.V11), ["2"], 200, kind, damaged(mut t, good))) is .Ok(_) { values += 1 } else { errors += 1 }
+        true
+    }
+    assert values > 50 && errors > 1000
+}
+
+test "damaged messages for the parts of a type" {
+    verify.property(seed: 85, trials: 4000) { mut t =>
+        let (name, xml) = match t.pick(3) {
+            0 => (Extended.element(), "<Extended xmlns='urn:a' xmlns:b='urn:b' id='3'><first>1</first><b:x>t<y/></b:x><z b:q='1'/></Extended>")
+            1 => (Delivery.element(), "<Delivery xmlns='urn:a'/>")
+            _ => (Around.element(), "<Around xmlns='urn:a' xmlns:b='urn:b'><before>1</before><after>2</after></Around>")
+        }
+        let f = Fragment { name, xml: std.text.from_utf8_lossy(damaged(mut t, xml)) }
+        let _ = [(try decode<Extended>(f)).is_ok(), (try decode<Delivery>(f)).is_ok(), (try decode<Around>(f)).is_ok(), (try f.texts()).is_ok()]
+        // What can be read as a fragment can be written as one.
+        let w = Writer.new()
+        w.start("urn:o", "o")
+        if (try Xml.write_xml(f, mut w)) is .Ok(_) { w.end() }
+        true
+    }
+}
