@@ -1,0 +1,111 @@
+/// The HTTP around it: one thread for the connections, and workers for the operations.
+namespace solomonar.server
+
+pub struct Settings {
+    /// Where to listen: `http.LOOPBACK`, which nothing outside this machine can reach, `http.ANY_ADDR`, or
+    /// `std.sys.Ipv4Addr.bits` of one address. IPv4 only.
+    pub addr: u32 = http.LOOPBACK
+    /// 0 for any free one; the `http.ServerHandle` says which.
+    pub port: u16
+    /// The one path that the service is at, such as `/meters`.
+    pub path: str
+    /// How many operations run at the same time.
+    pub workers: u64 = 16
+    /// `max_bytes` also bounds what is read from the network.
+    pub limits: solomonar.Limits = solomonar.Limits { max_bytes: 1_048_576 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ServeError {
+    /// Not a plain path that starts with `/`.
+    BadPath
+    /// More workers than this process may have, or none.
+    BadWorkers { limit: u64 }
+    Io { kind: std.sys.IoKind }
+}
+
+/// Listening, but not answering yet.
+pub linear struct Server {
+    priv bound: http.BoundServer
+    priv settings: Settings
+}
+
+/// Takes the address. The handle stops the server, from any thread, and has to be released.
+pub fn bind(move settings: Settings) -> (Server, http.ServerHandle) needs { std.sys.Net } fails { ServeError } {
+    if !is_plain_path(settings.path) { fail .BadPath }
+    let config = http.Config { max_body: settings.limits.max_bytes }
+    let (bound, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.addr, port: settings.port, config }) catch {
+        std.sys.IoError { kind, .. } => fail .Io { kind }
+    }
+    (Server { bound: move bound, settings: move settings }, move handle)
+}
+
+/// Answers over plain HTTP until the handle's `shutdown`, then lets running operations end.
+pub fn Server.run(move s: Server) needs { Operations, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServeError } {
+    let Server { bound, settings } = move s
+    let workers = http.WorkerConfig { workers: settings.workers }
+    if settings.workers == 0 || settings.workers > http.WorkerPool.max_workers() {
+        http.BoundServer.close(move bound)
+        fail .BadWorkers { limit: http.WorkerPool.max_workers() }
+    }
+    let pool = http.WorkerPool.new(workers) catch {
+        http.WorkerLimitExceeded { limit, .. } => {
+            http.BoundServer.close(move bound)
+            fail .BadWorkers { limit }
+        }
+    }
+    defer pool.release()
+    let failed: Option<ServeError> = provide { http.SseHub.None, OnWorker(settings.limits) } {
+        scope {
+            let working = fork { pool.run() }
+            let failed: Option<ServeError> = try {
+                provide { http.WorkerLane.FromPool(pool), Routes(settings.path), http.Ticker.None, http.PipeLane.None } { http.BoundServer.run(move bound)? }
+                .None
+            } catch {
+                std.sys.IoError { kind, .. } => .Some(.Io { kind })
+                // The router's, and the path was checked.
+                http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.DuplicateRouteId { .. }
+                | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => .Some(.BadPath)
+            }
+            pool.close()
+            std.tasks.Task.join_ok(move working)
+            failed
+        }
+    }
+    if failed is .Some(e) { fail e }
+}
+
+/// Runs on a worker, so an operation that waits holds up nobody else.
+priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operations } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let received = Received {
+            content_type: req.header("content-type") ?? "",
+            soap_action: req.header("soapaction"),
+            body: req.body_bytes().to_vec(),
+        }
+        let Reply { status, content_type, body } = answer(received, limits)
+        .Reply(http.Response.bytes(status, move body).with_content_type(content_type))
+    }
+}
+
+/// The pure parts with the operation between them.
+priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operations } {
+    let call = find_call(Operations.offered(), r, limits) catch { reply => return reply }
+    match (try Operations.perform(call)) {
+        .Ok(done) => success(call.version, done)
+        .Err(why) => refused(call.version, why)
+    }
+}
+
+/// Only what the route does not take gets to `handle`: a 404 for another path, a 405 for another method.
+priv layer Routes(path: str): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, path, 1, .Worker {})? }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.unmatched_response(req) ?? http.Response.status(404))
+    }
+}
+
+/// A `{` would make a pattern of it for the router.
+priv fn is_plain_path(path: str) -> bool {
+    path.starts_with("/") && std.bytes.of_str(path).all({ b => b > 0x20 && b < 0x7F && b != '{' && b != '}' && b != '?' && b != '#' && b != '*' && b != '%' })
+}

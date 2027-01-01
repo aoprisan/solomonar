@@ -35,6 +35,9 @@ impl solomonar.Message for GetMeter {
 }
 ```
 
+[solomonar.server](server/README.md), new and not finished, is the other side: it answers SOAP calls with operations
+of your own. It has no login and no TLS yet.
+
 The caller provides `http.Client`; [vies](examples/vies/main.blood) is a small complete program.
 
 ## Using it

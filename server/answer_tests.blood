@@ -1,0 +1,180 @@
+/// The checks alone, against messages written by hand.
+namespace solomonar.server
+
+priv const N: str = "urn:example:echo"
+
+@derive(Eq, Show)
+priv struct Echo { text: str }
+impl solomonar.Message for Echo { fn element() -> solomonar.Name { solomonar.Name { uri: N, local: "Echo" } } }
+impl solomonar.Xml for Echo {
+    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.field(N, "Text", x.text)? }
+    fn read_xml(mut c: solomonar.Cursor) -> Echo fails { solomonar.DecodeError } {
+        let text = c.field<str>(N, "Text")?
+        Echo { text }
+    }
+}
+
+/// Sends back what it gets, or refuses if that is what it gets.
+priv layer Echoes: Operations {
+    fn offered() -> Vec<Operation> {
+        [
+            Operation { name: "Echo", request: solomonar.Message.element<Echo>(), action: "urn:echo;v=1" },
+            Operation { name: "Old", request: solomonar.Name { uri: N, local: "Old" }, versions: [.V11] },
+            Operation { name: "New", request: solomonar.Name { uri: N, local: "New" }, versions: [.V12] },
+            Operation { name: "Never", request: solomonar.Name { uri: N, local: "Never" }, versions: [] },
+        ]
+    }
+    fn perform(call: Call) -> Done fails { Refusal } {
+        if call.operation != "Echo" { return call.reply(Echo { text: call.operation.clone() })? }
+        let asked = call.read<Echo>()?
+        match asked.text {
+            "sender" => fail refuse(.Sender, "no <that> & \"this\"")
+            "receiver" => fail refuse(.Receiver, "broken")
+            "declared" => fail refuse_with(.Sender, "declared", Echo { text: "a<b" })
+            "unwritable reply" => call.reply(Echo { text: "a\u{0}" })?
+            "unwritable why" => fail refuse(.Sender, "a\u{0}")
+            "unwritable detail" => fail refuse_with(.Sender, "x", Echo { text: "a\u{0}" })
+            _ => call.reply(asked)?
+        }
+    }
+}
+
+priv const ECHO: str = "<Echo xmlns=\"urn:example:echo\"><Text>\u{219}i &amp; co</Text></Echo>"
+
+priv fn enveloped(v: solomonar.SoapVersion, body: str, header: str = "") -> str {
+    "<s:Envelope xmlns:s=\"${v.uri()}\"><s:Header>$header</s:Header><s:Body>$body</s:Body></s:Envelope>"
+}
+
+priv fn received(v: solomonar.SoapVersion, doc: str, action: str = "urn:echo;v=1") -> Received {
+    let body = std.bytes.of_str(doc)
+    match v {
+        .V11 => Received { content_type: "text/xml; charset=utf-8", soap_action: .Some("\"$action\""), body }
+        .V12 => Received { content_type: "application/soap+xml; charset=utf-8; action=\"$action\"", soap_action: .None, body }
+    }
+}
+
+priv fn short(v: solomonar.SoapVersion) -> str { match v { .V11 => "V11", .V12 => "V12" } }
+
+/// The status, and the fault code and text if there is one.
+priv fn told(r: Received) -> str {
+    let reply = provide { Echoes } { answer(r, solomonar.Limits { max_bytes: 10_000 }) }
+    let text = std.text.from_utf8_lossy(reply.body)
+    let e = (try solomonar.read_envelope(reply.body)).ok() ?? { return "${reply.status} ${reply.content_type}: ${std.text.trim(text)}" }
+    assert reply.content_type == (if e.version is .V11 { "text/xml; charset=utf-8" } else { "application/soap+xml; charset=utf-8" })
+    match e.body {
+        .Content { items } => "${reply.status} ${items[0].xml}"
+        .Fault { fault } => "${reply.status} ${short(fault.version)} ${std.text.replace("${fault.kind()}", "FaultKind.", "")}: ${fault.message()}"
+    }
+}
+
+priv const BOTH: [solomonar.SoapVersion; 2] = [.V11, .V12]
+
+test "an answer in both versions" {
+    for v in BOTH { assert told(received(v, enveloped(v, ECHO))).contains("<Text>\u{219}i &amp; co</Text>") }
+}
+
+test "what HTTP says has to agree with the envelope" {
+    let doc = enveloped(.V11, ECHO)
+    for kind in ["", "text/plain", "application/soap+xml", "text/xml2", ";text/xml"] {
+        assert told(Received { content_type: kind.clone(), ..received(.V11, doc) }).starts_with("415 text/plain")
+    }
+    assert told(Received { content_type: " Text/XML ;charset=\"UTF-8\"", ..received(.V11, doc) }).starts_with("200 ")
+    // Quotes are missing often enough, and change nothing.
+    assert told(Received { soap_action: .Some("urn:echo;v=1"), ..received(.V11, doc) }).starts_with("200 ")
+    let no_action = "the action is missing or not the operation's"
+    for action in [Option<str>.None, .Some(""), .Some("\""), .Some("\"urn:other\"")] {
+        assert told(Received { soap_action: action.clone(), ..received(.V11, doc) }) == "500 V11 Sender: $no_action"
+    }
+    let new = enveloped(.V12, ECHO)
+    assert told(received(.V12, new, "urn:other")) == "400 V12 Sender: $no_action"
+    assert told(received(.V12, new, "")) == "400 V12 Sender: $no_action"
+    assert told(Received { content_type: "application/soap+xml", ..received(.V12, new) }).starts_with("200 ")
+    assert told(Received { content_type: "application/soap+xml;ACTION=\"urn:echo;v=1\" ; charset=utf-8", ..received(.V12, new) }).starts_with("200 ")
+}
+
+test "the body says which operation is meant" {
+    assert told(received(.V11, enveloped(.V11, "<Old xmlns=\"$N\"/>"), "")).starts_with("200 ")
+    for v in BOTH {
+        let status = if v is .V11 { "500 V11" } else { "400 V12" }
+        assert told(received(v, enveloped(v, "<Echo xmlns=\"urn:other\"/>"))) == "$status Sender: no operation takes `Echo`"
+        for body in ["", "$ECHO$ECHO"] { assert told(received(v, enveloped(v, body))) == "$status Sender: one element is needed in the Body" }
+        assert told(received(v, enveloped(v, "<Echo xmlns=\"$N\"><Text>a</Text><Text>b</Text></Echo>"))).starts_with("$status Sender: the request is not as the service describes it: ")
+        assert told(received(v, enveloped(v, "<Never xmlns=\"$N\"/>"))).contains(" VersionMismatch: ")
+    }
+    // In the version that the operation knows.
+    assert told(received(.V12, enveloped(.V12, "<Old xmlns=\"$N\"/>"))) == "500 V11 VersionMismatch: the other SOAP version is needed"
+    assert told(received(.V11, enveloped(.V11, "<New xmlns=\"$N\"/>"))) == "500 V12 VersionMismatch: the other SOAP version is needed"
+}
+
+test "what is not a SOAP message, and any DOCTYPE" {
+    for v in BOTH {
+        let start = if v is .V11 { "500 V11 Sender: not a SOAP message: " } else { "400 V12 Sender: not a SOAP message: " }
+        for doc in ["", "x", "<a/>", "<s:Envelope xmlns:s=\"${v.uri()}\"/>", "<!DOCTYPE a>${enveloped(v, ECHO)}", "<!DOCTYPE a [<!ENTITY b \"c\">]>${enveloped(v, "&b;")}"] {
+            assert told(received(v, doc)).starts_with(start)
+        }
+        assert told(received(v, "<!DOCTYPE a>${enveloped(v, ECHO)}")).contains("Doctype")
+        assert told(received(v, enveloped(v, "<a>${"x".repeat(10_000)}</a>"))).ends_with("Sender: the message is too large")
+        assert told(received(v, "<Envelope xmlns=\"urn:soap\"/>")).contains(" VersionMismatch: ")
+    }
+}
+
+test "a header that has to be understood" {
+    for v in BOTH {
+        assert told(received(v, enveloped(v, ECHO, "<Seal xmlns=\"urn:x\" s:mustUnderstand=\"1\"/>"))).contains("500 ${short(v)} MustUnderstand: ")
+        assert told(received(v, enveloped(v, ECHO, "<Seal xmlns=\"urn:x\"/>"))).starts_with("200 ")
+    }
+}
+
+test "other encodings" {
+    let latin = [if c == 0x219 { 0xE9u8 } else { c.to_u8() } for c in enveloped(.V11, ECHO).chars()]
+    assert told(Received { content_type: "text/xml; charset=iso-8859-1", body: latin.clone(), ..received(.V11, "") }).contains("<Text>\u{e9}i &amp; co</Text>")
+    assert told(Received { content_type: "text/xml; charset=koi8-r", body: latin.clone(), ..received(.V11, "") }) == "500 V11 Sender: the charset is not one that is read here"
+    assert told(Received { body: latin, ..received(.V11, "") }).starts_with("500 V11 Sender: not a SOAP message: ")
+}
+
+priv fn refusing(v: solomonar.SoapVersion, how: str) -> Received { received(v, enveloped(v, "<Echo xmlns=\"$N\"><Text>$how</Text></Echo>")) }
+
+test "an operation that refuses" {
+    for v in BOTH {
+        let sender = if v is .V11 { "500 V11 Sender" } else { "400 V12 Sender" }
+        assert told(refusing(v, "sender")) == "$sender: no <that> & \"this\""
+        assert told(refusing(v, "receiver")) == "500 ${short(v)} Receiver: broken"
+        let reply = provide { Echoes } { answer(refusing(v, "declared"), solomonar.Limits {}) }
+        let .Fault { fault } = solomonar.read_envelope(reply.body)?.body else { assert false; return }
+        assert fault.message() == "declared" && fault.detail_as<Echo>()? == .Some(Echo { text: "a<b" })
+    }
+}
+
+test "an operation with text that XML cannot carry" {
+    for v in BOTH {
+        assert told(refusing(v, "unwritable reply")).starts_with("500 ${short(v)} Receiver: the reply cannot be written: ")
+        assert told(refusing(v, "unwritable detail")).starts_with("500 ${short(v)} Receiver: the detail of a fault cannot be written: ")
+        assert told(refusing(v, "unwritable why")) == "500 text/plain; charset=utf-8: the fault cannot be written"
+    }
+}
+
+test "nothing that is sent gets past the checks or traps" {
+    verify.property(seed: 1, trials: 3000) { mut t =>
+        let v: solomonar.SoapVersion = if t.draw<bool>() { .V11 } else { .V12 }
+        let good = received(v, enveloped(v, ECHO, "<Seal xmlns=\"urn:x\"/>"))
+        let (kind, action, body) = (std.bytes.of_str(good.content_type), std.bytes.of_str(good.soap_action ?? ""), good.body.clone())
+        // A few bytes changed, in any of the three.
+        for _ in 0..t.uint_span(1, 4) {
+            let b = b"<>\"'&;= :/s\x00\xff\xc3"[t.uint_span(0, 13)]
+            match t.uint_span(0, 3) {
+                0 => kind[t.uint_span(0, kind.len() - 1)] = b
+                1 => if action.len() > 0 { action[t.uint_span(0, action.len() - 1)] = b }
+                _ => body[t.uint_span(0, body.len() - 1)] = b
+            }
+        }
+        let r = Received { content_type: std.text.from_utf8_lossy(kind), soap_action: .Some(std.text.from_utf8_lossy(action)), body }
+        let reply = provide { Echoes } { answer(r, solomonar.Limits {}) }
+        // Each reply is plain text with an error status, or an envelope that reads well.
+        reply.content_type.starts_with("text/plain") && reply.status == 415 || (try solomonar.read_envelope(reply.body)).is_ok()
+    }
+}
+
+test "only a plain path" {
+    for p in ["/", "/a", "/a/b.asmx"] { assert is_plain_path(p) }
+    for p in ["", "a", "/{a}", "/a?b", "/a b", "/\u{e9}", "/a#b", "/*", "/%41"] { assert !is_plain_path(p) }
+}

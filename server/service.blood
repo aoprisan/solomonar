@@ -1,0 +1,73 @@
+/// What a caller provides: the operations. All their I/O is behind `Operations`, so that the rest can stay pure.
+namespace solomonar.server
+
+/// The layer of a caller's own service. Operations run on several threads at once, so the compiler lets this layer
+/// need only what is `shareable` too: `std.sys.Fs`, `std.sys.Net`, `std.sys.Clock` and `http.Client` are, `sql.Db` is
+/// not (open it inside the operation).
+///
+/// An operation that traps ends the whole program, and nothing stops one that hangs: it needs time limits of its own.
+pub shareable service Operations {
+    /// Asked for with each request. Should not do anything slow.
+    fn offered() -> Vec<Operation>
+    /// Does what `call` asks for. `call.operation` is one of the names that `offered` gave.
+    fn perform(call: Call) -> Done fails { Refusal }
+}
+
+/// One operation as its WSDL describes it.
+@derive(Eq, Show)
+pub struct Operation {
+    /// For `Call.operation`. It is in no message.
+    pub name: str
+    /// The element in the Body that asks for it.
+    pub request: solomonar.Name
+    /// The SOAPAction, `""` if it has none.
+    pub action: str = ""
+    pub versions: Vec<solomonar.SoapVersion> = [.V11, .V12]
+}
+
+/// A request that passed all checks of the envelope.
+@derive(Eq, Show)
+pub struct Call {
+    pub operation: str
+    pub version: solomonar.SoapVersion
+    pub request: solomonar.Fragment
+}
+
+/// The request as its type. What does not fit it is the sender's fault, and the reason names the place but not the value.
+pub fn Call.read<T: solomonar.Xml + solomonar.Message>(c: Call) -> T fails { Refusal } {
+    solomonar.decode<T>(c.request) catch { e => fail refuse(.Sender, "the request is not as the service describes it: $e") }
+}
+
+/// The reply, ready to be sent.
+pub fn Call.reply<T: solomonar.Xml + solomonar.Message>(c: Call, value: T) -> Done fails { Refusal } {
+    let body = solomonar.write_envelope(c.version, { mut _w => }, { mut w => solomonar.encode<T>(value, mut w)? }) catch {
+        e => fail refuse(.Receiver, "the reply cannot be written: $e")
+    }
+    Done { body }
+}
+
+/// Comes only from `Call.reply`, so an operation cannot send something that is no envelope.
+pub struct Done { priv body: Vec<u8> }
+
+/// Whose problem it is: `Client` and `Server` in SOAP 1.1, `Sender` and `Receiver` in 1.2.
+@derive(Copy, Eq, Show)
+pub enum Blame { Sender, Receiver }
+
+/// Becomes a fault. The caller sees all of it, so nothing in it may be a secret or a detail of the inside.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub blame: Blame
+    pub why: str
+    /// What a declared fault has in its detail.
+    pub detail: Option<solomonar.Fragment>
+}
+
+pub fn refuse(blame: Blame, why: str) -> Refusal { Refusal { blame, why: why.clone(), detail: .None } }
+
+/// A fault that the WSDL declares. The client reads `detail` with `Fault.detail_as`.
+pub fn refuse_with<T: solomonar.Xml + solomonar.Message>(blame: Blame, why: str, detail: T) -> Refusal {
+    let w = solomonar.Writer.new()
+    solomonar.encode<T>(detail, mut w) catch { e => return refuse(.Receiver, "the detail of a fault cannot be written: $e") }
+    let xml = std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w))
+    Refusal { blame, why: why.clone(), detail: .Some(solomonar.Fragment { name: solomonar.Message.element<T>(), xml }) }
+}

@@ -398,6 +398,22 @@ So `solomonar.server` should stand on `Exchange` and a `WorkerPool`, and its ope
 `http.App` cannot give "many connections at once" as soon as one operation waits. Handing connections
 to tasks ourselves, as `soapserver` would need, would repeat what the pool already does.
 
+### The first operation on it
+
+Run on 2027-01-01 with `examples/readings` on Blood 0.0.30, called by a Python client over HTTP:
+
+- 32 connections with 200 requests each, every one reading a file, took 1.0 s. All 6400 replies were right.
+- 5000 messages with one to six bytes changed: 4994 faults, and 6 where the change did no harm. The program went on.
+- 200,000 elements inside each other are refused by the limit on depth.
+
+And as tests: two operations that wait for each other both end, so they do run at once; a property test damages 3000
+messages and finds neither a trap nor a reply that is not an envelope or a 415.
+
+- **An `Exchange` gets what its routes do not take**, and answers it itself. `http.unmatched_response` makes the 404 or the
+  405 with `Allow`; with a fixed 404 a GET looked like a wrong path.
+- **A `BoundServer` cannot be moved into a `fork`**, as it is linear. The task that bound it has to run it, and others stop
+  it through the `ServerHandle`.
+
 ## The move to Blood 0.0.30
 
 Done on 2027-01-01, from 0.0.28 to 0.0.30 (`#b47e811c`, tag commit `c28f09053cb2`). No code had to change, and all tests pass.

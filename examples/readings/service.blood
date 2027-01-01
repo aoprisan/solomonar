@@ -1,0 +1,50 @@
+/// One made-up operation, `ReadMeter`: its messages, and the layer that answers it.
+namespace readings
+
+pub const NS: str = "urn:example:readings"
+pub const ACTION: str = "urn:example:readings:ReadMeter"
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:readings")
+pub struct ReadMeter { @solomonar.Xml(name: "Serial") pub serial: str }
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:readings")
+pub struct ReadMeterResponse {
+    @solomonar.Xml(name: "Serial") pub serial: str
+    @solomonar.Xml(name: "Value") pub value: decimal.Decimal
+}
+
+/// The detail of the fault that the operation declares.
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:readings")
+pub struct UnknownMeter { @solomonar.Xml(name: "Serial") pub serial: str }
+
+impl solomonar.Message for ReadMeter { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "ReadMeter" } } }
+impl solomonar.Message for ReadMeterResponse { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "ReadMeterResponse" } } }
+impl solomonar.Message for UnknownMeter { fn element() -> solomonar.Name { solomonar.Name { uri: NS, local: "UnknownMeter" } } }
+
+/// Reads `file` anew for each request: one meter on a line, its serial number, a space and the value.
+pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } {
+    fn offered() -> Vec<solomonar.server.Operation> {
+        [solomonar.server.Operation { name: "ReadMeter", request: solomonar.Message.element<ReadMeter>(), action: ACTION }]
+    }
+    fn perform(call: solomonar.server.Call) -> solomonar.server.Done fails { solomonar.server.Refusal } {
+        let asked = call.read<ReadMeter>()?
+        // Why it cannot be read is for us to know, not for the caller.
+        let text = std.sys.Fs.read_text(file) catch { _ => fail solomonar.server.refuse(.Receiver, "the readings are not available") }
+        call.reply<ReadMeterResponse>(find(text, asked.serial)?)?
+    }
+}
+
+priv fn find(text: str, serial: str) -> ReadMeterResponse fails { solomonar.server.Refusal } {
+    for line in text.lines() {
+        let parts = std.text.split(std.text.trim(line), " ")
+        if parts.len() != 2 || parts[0] != serial { continue }
+        let .Some(value) = solomonar.Scalar.from_xsd<decimal.Decimal>(parts[1]) else {
+            fail solomonar.server.refuse(.Receiver, "the reading is not a number")
+        }
+        return ReadMeterResponse { serial: serial.clone(), value }
+    }
+    fail solomonar.server.refuse_with(.Sender, "no such meter", UnknownMeter { serial: serial.clone() })
+}

@@ -1,7 +1,7 @@
 /// The library, and programs that use it. A program inside the library package would need its host access
 /// granted by everyone who depends on the library.
 Workspace {
-    members: [".", "examples/*", "tools/*"]
+    members: [".", "server", "examples/*", "tools/*"]
     toolchain: "0.0.30"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
