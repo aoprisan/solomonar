@@ -1,9 +1,14 @@
 # Changes
 
-## Unreleased
+## 0.4.1
+
+Lets Java clients read the faults of `solomonar.server` in SOAP 1.2. The client and wsdl2blood are the same.
 
 - `solomonar.server` sends every fault with the status 500. In SOAP 1.2 the sender's mistakes had 400, as the specification
   says, but Apache CXF does not read a fault that comes with that.
+  A log that counts 500 as the server's mistakes will count these too: the code of the fault says whose it was.
+- The server was tried with Apache CXF and WSS4J on Java 21, and nothing else had to change:
+  [what was tried](docs/FINDINGS.md#logins-limits-and-a-stop). Not tried: a .NET client.
 
 ## 0.4.0
 

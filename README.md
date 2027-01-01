@@ -54,7 +54,7 @@ Package {
     deps: [
         Dep {
             name: "solomonar"
-            source: .Git { url: "https://github.com/aoprisan/solomonar.git", tag: "v0.4.0" }
+            source: .Git { url: "https://github.com/aoprisan/solomonar.git", tag: "v0.4.1" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
