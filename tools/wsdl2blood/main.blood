@@ -12,8 +12,10 @@ priv fn run(args: [str]) -> str needs { std.sys.Fs } fails { Refused } {
     generate(wsdl, read_schemas(rest[0], wsdl)?, rest[1], rest[2..], side)?
 }
 
+/// A file in UTF-8, or made so from an older encoding.
 priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
-    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
+    solomonar.to_utf8(file) ?? file
 }
 
 /// The schema files that the one at `path` imports, and those that they do, each once.

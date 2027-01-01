@@ -185,12 +185,16 @@ priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, secrets: [str], statu
 
 /// What is in the Body of a reply that is in order. The body is read before the status is judged, because
 /// faults come with an error status.
-priv fn read_items(endpoint: Endpoint, secrets: [str], status: u16, content_type: str, body: [u8]) -> Vec<Fragment> fails { CallError } {
+priv fn read_items(endpoint: Endpoint, secrets: [str], status: u16, content_type: str, received: [u8]) -> Vec<Fragment> fails { CallError } {
+    let converted = to_utf8(received, charset_of(content_type))
+    let as_sent = converted is .None
+    let body = converted ?? received.to_vec()
     if !starts_as_soap(content_type, body) {
         fail .NotSoap { status, content_type: excerpt(secrets, content_type), excerpt: excerpt(secrets, std.text.from_utf8_lossy(body)) }
     }
-    check_charset(content_type, body) catch { e => fail .Malformed { status, error: e } }
-    let envelope = read_envelope(body, endpoint.limits) catch {
+    if as_sent { check_charset(content_type, body) catch { e => fail .Malformed { status, error: e } } }
+    // Letters get longer in UTF-8, and the limit is for what came.
+    let envelope = read_envelope(body, Limits { max_bytes: std.num.max(endpoint.limits.max_bytes, body.len()), ..endpoint.limits }) catch {
         EnvelopeError.Xml { error } => fail .Malformed { status, error }
         e => fail .BadEnvelope { status, error: e }
     }
@@ -238,13 +242,18 @@ priv fn names_html(body: [u8]) -> bool {
 /// Refuses a body that the HTTP header says is in another encoding; that header outranks the XML
 /// declaration. Plain ASCII means the same in every one a server is likely to name.
 priv fn check_charset(content_type: str, body: [u8]) fails { XmlError } {
+    let charset = charset_of(content_type)
+    if charset == "" || charset == "utf-8" || charset == "us-ascii" { return }
+    for b in body { if b >= 0x80 { fail .UnsupportedEncoding { encoding: charset } } }
+}
+
+/// The `charset` of a content type in lower case, or `""`.
+priv fn charset_of(content_type: str) -> str {
     let lower = std.text.ascii_lower_str(content_type)
-    let at = std.text.find(lower, "charset=") ?? { return }
+    let at = std.text.find(lower, "charset=") ?? { return "" }
     let rest = lower[at + 8..]
     let end = std.text.find(rest, ";") ?? rest.len()
-    let charset = std.text.replace(std.text.trim(rest[..end]), "\"", "")
-    if charset == "utf-8" || charset == "us-ascii" { return }
-    for b in body { if b >= 0x80 { fail .UnsupportedEncoding { encoding: charset } } }
+    std.text.replace(std.text.trim(rest[..end]), "\"", "")
 }
 
 /// The first 200 characters on one line, without secrets or control characters.

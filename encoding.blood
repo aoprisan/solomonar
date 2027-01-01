@@ -1,0 +1,66 @@
+/// Documents in the older encodings that some servers still send.
+namespace solomonar
+
+/// The characters of ISO-8859-2 from 0xA0, and of windows-1250 from 0x80. U+FFFD stands where there is none.
+priv const LATIN2: str = "\u{a0}Ą˘Ł¤ĽŚ§¨ŠŞŤŹ\u{ad}ŽŻ°ą˛ł´ľśˇ¸šşťź˝žżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"
+priv const WINDOWS_1250: str = "€\u{fffd}‚\u{fffd}„…†‡\u{fffd}‰Š‹ŚŤŽŹ\u{fffd}‘’“”•–—\u{fffd}™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙"
+
+priv const NO_LETTER: std.text.Char = 0xFFFD
+
+@derive(Copy, Eq)
+priv enum OldEncoding { Western, Latin2, Windows1250 }
+
+/// What is called ISO-8859-1 is read as windows-1252, as browsers do: the two differ where the former has control
+/// characters that no one sends on purpose.
+priv fn old_encoding(name: str) -> Option<OldEncoding> {
+    match std.text.ascii_lower_str(name) {
+        "iso-8859-1" | "latin1" | "windows-1252" => .Some(.Western)
+        "iso-8859-2" | "latin2" => .Some(.Latin2)
+        "windows-1250" => .Some(.Windows1250)
+        _ => .None
+    }
+}
+
+/// `doc` as UTF-8, if it says that it is in ISO-8859-1, ISO-8859-2, windows-1250 or windows-1252. `charset` is what came
+/// with it from outside, such as an HTTP header, or `""`.
+///
+/// `.None` means to read `doc` as it is. So it is too where the two disagree, and where the bytes are good UTF-8 in spite
+/// of the name: one of them is wrong, and a guess would give wrong letters without an error.
+pub fn to_utf8(doc: [u8], charset: str = "") -> Option<Vec<u8>> {
+    let (from, to, declared) = declared_encoding(doc)
+    let kind = old_encoding(if charset == "" { declared } else { charset }) ?? { return .None }
+    if declared != "" && old_encoding(declared) != .Some(kind) { return .None }
+    let plain = true
+    for b in doc { if b >= 0x80 { plain = false } }
+    if !plain && (try std.text.from_utf8(doc.to_vec())) is .Ok(_) { return .None }
+    // Blanks in place of the declared name, which is not true any more.
+    let out = "${std.text.from_utf8_lossy(doc[..from])}${" ".repeat(to - from)}"
+    let (letters, first): (Vec<std.text.Char>, u64) = match kind {
+        .Western => ([], 0x100)
+        .Latin2 => ([c for c in LATIN2.chars()], 0xA0)
+        .Windows1250 => ([c for c in WINDOWS_1250.chars()], 0x80)
+    }
+    for b in doc[to..] {
+        let at = b.to_u64()
+        let c = if at >= first { letters[at - first] } else if b < 0x80 || kind is .Western { std.text.windows_1252_char(b) } else { NO_LETTER }
+        // Not a letter in this encoding, so it is in another one.
+        if (c >= 0x80 && c < 0xA0) || c == NO_LETTER { return .None }
+        std.text.push_char(mut out, c)
+    }
+    .Some(std.bytes.of_str(out))
+}
+
+/// Where a document says its encoding, as in `encoding="utf-8"`, and the name. Both places are 0 if it does not. Whether
+/// the declaration is in order is for the reader to see.
+priv fn declared_encoding(doc: [u8]) -> (u64, u64, str) {
+    let none = (0u64, 0u64, "")
+    let head = std.text.from_utf8_lossy(if doc.len() > 200 { doc[..200] } else { doc })
+    if !head.starts_with("<?xml") { return none }
+    let end = std.text.find(head, "?>") ?? { return none }
+    let from = std.text.find(head[..end], "encoding") ?? { return none }
+    let open = from + 8
+    while open < end && doc[open] != '"' && doc[open] != '\'' { open += 1 }
+    let close = std.bytes.find_byte(doc, std.num.min(open + 1, end), end, doc[open])
+    if close == end { return none }
+    (from, close + 1, std.text.from_utf8_lossy(doc[open + 1..close]))
+}

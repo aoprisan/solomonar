@@ -408,6 +408,20 @@ test "the operations and why not" {
     }
 }
 
+test "a file in an older encoding" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        // The same but for a letter in a comment, which is one byte there.
+        let w = std.text.replace(std.text.replace(meters()?, "encoding=\"utf-8\"", "encoding=\"ISO-8859-1\""), "<!-- Made", "<!-- ~ Made")
+        let old = std.bytes.of_str(w)
+        for i in 0..old.len() { if old[i] == '~' { old[i] = 0xE9 } }
+        let path = dir.join("old.wsdl")?
+        std.sys.Fs.write(path, old)?
+        assert w.contains("ISO-8859-1") && w.contains("~") && run([path, "a"])? == run(["fixtures/synthetic/meters.wsdl", "a"])?
+    }
+}
+
 test "one operation can be asked for" {
     provide { std.sys.SystemFs } {
         let only_ping = generate(std.bytes.of_str(meters()?), [], "a.b", ["Ping"])?
