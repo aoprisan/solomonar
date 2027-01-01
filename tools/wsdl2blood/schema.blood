@@ -44,7 +44,8 @@ priv struct Gen {
 /// The code of a struct's fields with a value in each, and the structs that these ask for.
 /// `endless` is for one that needs a struct around it, and so can only be made where that one leaves it out.
 /// `whole` is for an enum, whose code is the value itself.
-priv struct Sample { priv owner: str, priv code: str, priv uses: Vec<str>, priv endless: bool, priv whole: bool = false }
+/// `lists` has, for each list that must not be empty, the struct in it, its field and its line of `code`.
+priv struct Sample { priv owner: str, priv code: str, priv uses: Vec<str>, priv endless: bool, priv whole: bool = false, priv lists: Vec<(str, str, str)> = [] }
 
 /// A declaration that has a Blood name, by a key of its own. `traits` is a guess until it is written,
 /// for a type that contains itself.
@@ -845,7 +846,9 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
     // An `Option` or a `Vec` of a type is none of the structs, and so needs nothing.
     g.needs.push((owner.clone(), t.ty.clone()))
     let field = snake(t.name.local)?
-    sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
+    let line = "        $field: ${t.value},${doubt(t.kind)}\n"
+    if t.value.starts_with("[") && t.value.contains(t.kind.sample) { sample.lists.push((t.kind.name.clone(), field.clone(), line.clone())) }
+    sample.code.push(line)
     let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
     (field, "${not_checked(joined(t.kind.unchecked, times))}${t.meaning}    @solomonar.Xml(name: ${quoted(t.name.local)?}$other) pub $field: ${t.ty}\n", t.traits)
 }
@@ -861,6 +864,39 @@ priv fn refuse_endless(g: Gen) fails { Refused } {
         if next.len() == left.len() { fail Refused { why: "the type `${left[0].0}` has to have another `${left[0].0}` in it, without end" } }
         left = next
     }
+}
+
+/// Whether the sample of `from` has one of `to` in it.
+priv fn reaches(g: Gen, from: str, to: str) -> bool {
+    let seen: Vec<str> = [from.clone()]
+    // Grows while it is gone through.
+    let next: u64 = 0
+    while next < seen.len() {
+        let at = seen[next].clone()
+        next += 1
+        for s in g.samples {
+            if s.owner != at { continue }
+            if s.uses.contains(to) { return true }
+            for u in s.uses { if !seen.contains(u) { seen.push(u.clone()) } }
+        }
+    }
+    false
+}
+
+/// Empties the lists without which a sample would never end, though the schema wants something in them.
+priv fn end_samples(mut g: Gen) fails { Refused } {
+    for i in 0..g.samples.len() {
+        let owner = g.samples[i].owner.clone()
+        for (ty, field, line) in g.samples[i].lists.clone() {
+            if ty != owner && !reaches(g, ty, owner) { continue }
+            g.samples[i].code = std.text.replace(g.samples[i].code, line, "        $field: [], // Too few, as it would never end.\n")
+            let uses = g.samples[i].uses.clone()
+            let first = true
+            g.samples[i].uses = []
+            for u in uses { if u == ty && first { first = false } else { g.samples[i].uses.push(u.clone()) } }
+        }
+    }
+    for s in g.samples { if reaches(g, s.owner, s.owner) { fail Refused { why: "no sample of the type `${s.owner}` ends" } } }
 }
 
 priv fn joined(a: str, b: str) -> str { if a == "" || b == "" { "$a$b" } else { "$a, $b" } }
@@ -917,7 +953,9 @@ priv fn write_choice(mut g: Gen, p: Part, owner: str, owner_ns: str, number: u64
     let times = repeat(mut t, mut sample)?
     note_use(mut sample, t.value, t.kind)
     let field = "choice$suffix"
-    sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
+    let line = "        $field: ${t.value},${doubt(t.kind)}\n"
+    if t.value.starts_with("[") && t.value.contains(t.kind.sample) { sample.lists.push((t.kind.name.clone(), field.clone(), line.clone())) }
+    sample.code.push(line)
     (field, "${not_checked(times)}    @solomonar.Xml(choice: true) pub $field: ${t.ty}\n", t.traits)
 }
 
