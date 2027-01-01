@@ -1,0 +1,237 @@
+/// Who is calling. What came with the request is checked here; whether it is the right password is for the caller's
+/// layer of `Logins` to say. Nothing here does I/O, and no password is in any text that it makes.
+namespace solomonar.server
+
+/// What an operation wants a caller to log in with.
+@derive(Copy, Eq, Show)
+pub enum Login {
+    /// Nothing.
+    Open
+    /// HTTP Basic.
+    Basic
+    /// A WS-Security UsernameToken of this kind and no other. `timestamp` asks for a Timestamp next to it, and puts one in
+    /// the reply.
+    Token { kind: solomonar.PasswordKind, timestamp: bool = true }
+}
+
+/// Says who may come in. It runs on the workers as `Operations` does, so it can look in a file or a database, and may
+/// need only what is `shareable`. A service without logins provides `Logins.Nobody`.
+///
+/// There is no limit on wrong guesses here. To have one, count them in this layer.
+pub shareable service Logins {
+    /// Whether the password is that of `attempt.user`. For an unknown user say `false` too: the two look the same
+    /// to the caller then.
+    fn check(attempt: Attempt) -> bool fails { Unavailable }
+}
+
+/// The logins cannot be looked up now. The caller learns no more than that.
+@derive(Copy, Eq, Show)
+pub struct Unavailable {}
+
+/// Lets nobody in.
+pub layer Logins.Nobody: Logins { fn check(_attempt: Attempt) -> bool fails { Unavailable } { false } }
+
+/// Somebody trying to log in. Shows the user and never what proves it.
+pub struct Attempt {
+    pub user: str
+    priv proof: Proof
+}
+
+priv enum Proof {
+    Password { password: std.Redacted<str> }
+    Digest { digest: Vec<u8>, nonce: Vec<u8>, created: str }
+}
+
+impl std.Show for Attempt { fn show(a: Self, mut s: str) { s.push("Attempt { user: ${a.user} }") } }
+
+/// One made by hand, to test a layer of `Logins` with.
+pub fn Attempt.with_password(user: str, move password: std.Redacted<str>) -> Attempt { Attempt { user: user.clone(), proof: .Password { password } } }
+
+/// Whether the caller knows `password`, the right one. Takes as long for a wrong one.
+pub fn Attempt.matches(a: Attempt, password: std.Redacted<str>) -> bool {
+    match a.proof {
+        .Password { password: sent } => sent.eq_str(password.expose())
+        .Digest { digest, nonce, created } => {
+            let h = std.crypto.Sha1.new()
+            h.update(nonce)
+            h.update(std.bytes.of_str(created))
+            h.update(std.bytes.of_str(password.expose()))
+            std.crypto.ct_eq(h.finish(), digest)
+        }
+    }
+}
+
+/// The password sent, to compare with a hash. `.None` for a digest: that can only be checked with `matches`, by one who
+/// has the password itself.
+pub fn Attempt.password(a: Attempt) -> Option<std.Redacted<str>> {
+    match a.proof {
+        .Password { password } => .Some(std.Redacted.new(password.expose().to_owned()))
+        .Digest { .. } => .None
+    }
+}
+
+/// An attempt, and the nonce that it may use only once.
+priv struct Presented {
+    attempt: Attempt
+    nonce: Option<str>
+    basic: bool = false
+}
+
+/// Why there is no attempt. `code` is a fault code of WS-Security.
+@derive(Eq, Show)
+priv struct Denied { code: str, why: str }
+
+/// The same words for an unknown user and a wrong password.
+priv const WRONG: str = "wrong user name or password"
+
+/// How many seconds a clock may be off, and how old a token may be.
+priv const LEEWAY: i64 = 300
+
+/// The user and password of an `Authorization` header. A user name cannot have a colon in it.
+priv fn read_basic(value: str) -> Option<Attempt> {
+    let space = value.find(" ") ?? { return .None }
+    if std.text.ascii_lower_str(value[..space].clone()) != "basic" { return .None }
+    let .Ok(raw) = (try std.enc.base64_decode_vec(std.bytes.of_str(std.text.trim(value[space..])), .Standard)) else { return .None }
+    let .Ok(pair) = (try std.text.from_utf8(raw)) else { return .None }
+    let colon = pair.find(":") ?? { return .None }
+    let user = pair[..colon].clone()
+    let password = pair[colon + 1..].clone()
+    .Some(Attempt.with_password(user, std.Redacted.new(move password)))
+}
+
+/// Reads the `wsse:Security` headers: one UsernameToken of the kind asked for, maybe a Timestamp, and nothing else. What
+/// else may be in there, such as a signature, would promise a check that nobody does.
+priv fn read_token(e: solomonar.Envelope, kind: solomonar.PasswordKind, timestamp: bool, now: std.time.Timestamp) -> Presented fails { Denied } {
+    let blocks = [h.block.clone() for h in e.headers if h.block.name.is_named(solomonar.WSSE_NS, "Security")]
+    if blocks.len() != 1 { fail bad("one Security header is needed, not ${blocks.len()}") }
+    let stamp: Option<solomonar.Element> = .None
+    let token: Option<solomonar.Element> = .None
+    for c in open(blocks[0])?.children {
+        if c.name.is_named(solomonar.WSU_NS, "Timestamp") && stamp is .None {
+            stamp = .Some(open(c)?)
+        } else if c.name.is_named(solomonar.WSSE_NS, "UsernameToken") && token is .None {
+            token = .Some(open(c)?)
+        } else {
+            fail Denied { code: "UnsupportedSecurityToken", why: "a UsernameToken and a Timestamp are all that is read, each once" }
+        }
+    }
+    match stamp {
+        .Some(s) => check_stamp(s, now)?
+        .None => if timestamp { fail bad("no Timestamp") }
+    }
+    read_username(token ?? { fail bad("no UsernameToken") }, kind, now)?
+}
+
+priv fn check_stamp(stamp: solomonar.Element, now: std.time.Timestamp) fails { Denied } {
+    let created = moment(only(stamp, solomonar.WSU_NS, "Created")?)?
+    let expires = match maybe(stamp, solomonar.WSU_NS, "Expires")? { .Some(x) => moment(x)?, .None => created + LEEWAY }
+    if expires <= created { fail bad("the Timestamp expires before it was made") }
+    if created > seconds(now) + LEEWAY || expires <= seconds(now) { fail expired("the Timestamp is not of now") }
+}
+
+priv fn read_username(token: solomonar.Element, kind: solomonar.PasswordKind, now: std.time.Timestamp) -> Presented fails { Denied } {
+    let user = only(token, solomonar.WSSE_NS, "Username")?.text
+    let given = only(token, solomonar.WSSE_NS, "Password")?
+    let profile = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#"
+    let wanted = match kind { .Text => "${profile}PasswordText", .Digest => "${profile}PasswordDigest" }
+    // Text is what the profile says of a password without a type.
+    if (given.attr("", "Type") ?? "${profile}PasswordText") != wanted {
+        fail Denied { code: "UnsupportedSecurityToken", why: match kind { .Text => "the password has to be sent as text", .Digest => "the password has to be sent as a digest" } }
+    }
+    let nonce: Option<Vec<u8>> = match maybe(token, solomonar.WSSE_NS, "Nonce")? { .Some(n) => .Some(read_nonce(n)?), .None => .None }
+    let created = maybe(token, solomonar.WSU_NS, "Created")?
+    if created is .Some(c) {
+        let age = seconds(now) - moment(c)?
+        if age > LEEWAY || age < -LEEWAY { fail expired("the UsernameToken is not of now") }
+    }
+    let key: Option<str> = match nonce { .Some(n) => .Some(std.enc.base64_str(n, .Standard)), .None => .None }
+    match kind {
+        // Here the two are the client's choice. A Nonce that comes without the time cannot be forgotten safely.
+        .Text => {
+            if key is .Some(_) && created is .None { fail bad("a Nonce without Created") }
+            Presented { attempt: Attempt.with_password(user, std.Redacted.new(given.text.clone())), nonce: key }
+        }
+        .Digest => {
+            let n = nonce ?? { fail bad("no Nonce") }
+            let c = created ?? { fail bad("no Created") }
+            // The digest is of the two joined. Were a space before the time let through, one at the end of the nonce could
+            // be moved there: the same digest, and a nonce never seen.
+            if std.text.trim(c.text) != c.text { fail bad("spaces around the time in Created") }
+            let digest = std.enc.base64_decode_vec(std.bytes.of_str(std.text.trim(given.text)), .Standard) catch { std.Malformed { .. } => fail bad("the digest is not base64") }
+            Presented { attempt: Attempt { user, proof: .Digest { digest, nonce: n, created: c.text.clone() } }, nonce: key }
+        }
+    }
+}
+
+/// As bytes, since one nonce can have several spellings in base64.
+priv fn read_nonce(sent: solomonar.Element) -> Vec<u8> fails { Denied } {
+    let coding = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary"
+    if (sent.attr("", "EncodingType") ?? coding) != coding { fail bad("a Nonce that is not base64") }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(std.text.trim(sent.text)), .Standard) catch { std.Malformed { .. } => fail bad("the Nonce is not base64") }
+    // All are kept for a while, so one may not be as long as it likes.
+    if raw.is_empty() || raw.len() > 128 { fail bad("a Nonce has 1 to 128 bytes") }
+    raw
+}
+
+priv fn bad(why: str) -> Denied { Denied { code: "InvalidSecurity", why: why.clone() } }
+
+priv fn expired(why: str) -> Denied { Denied { code: "MessageExpired", why: why.clone() } }
+
+priv fn open(f: solomonar.Fragment) -> solomonar.Element fails { Denied } { f.open() catch { _ => fail bad("a header that cannot be read") } }
+
+/// The child of this name, which may not be there twice.
+priv fn maybe(e: solomonar.Element, uri: str, local: str) -> Option<solomonar.Element> fails { Denied } {
+    let all = [c.clone() for c in e.children if c.name.is_named(uri, local)]
+    if all.len() > 1 { fail bad("more than one $local in ${e.name.local}") }
+    if all.is_empty() { return .None }
+    .Some(open(all[0])?)
+}
+
+priv fn only(e: solomonar.Element, uri: str, local: str) -> solomonar.Element fails { Denied } {
+    maybe(e, uri, local)? ?? { fail bad("no $local in ${e.name.local}") }
+}
+
+/// Seconds since 1970. A time without a zone could mean any hour.
+priv fn moment(e: solomonar.Element) -> i64 fails { Denied } {
+    let at = solomonar.Scalar.from_xsd<solomonar.DateTime>(e.text) ?? { fail bad("${e.name.local} is not a time") }
+    seconds(at.to_timestamp() ?? { fail bad("${e.name.local} names no time zone, or a year far away") })
+}
+
+priv fn seconds(t: std.time.Timestamp) -> i64 { t.ns / 1_000_000_000 }
+
+/// The nonces used, for as long as a token with one could still be let in.
+priv struct Memory {
+    max: u64
+    seen: std.Set<str>
+    /// Oldest first, each with the second after which it may go.
+    order: std.VecDeque<(str, i64)>
+}
+
+@derive(Copy, Eq, Show)
+priv enum Use { First, Again, NoRoom }
+
+priv fn empty_memory(max: u64) -> Memory { Memory { max, seen: std.Set.new(), order: std.VecDeque.new() } }
+
+/// Remembers `nonce`. To be asked only once the password was right, or anybody could fill the memory.
+priv fn take_once(mut m: Memory, nonce: str, now: i64) -> Use {
+    while m.order.front() is .Some(oldest) && oldest.1 < now {
+        let .Some(old) = m.order.pop_front() else { break }
+        let _ = m.seen.remove(old.0)
+    }
+    if m.seen.contains(nonce) { return .Again }
+    // Letting one in without remembering it would let it in again.
+    if m.seen.len() >= m.max { return .NoRoom }
+    // Its time may be `LEEWAY` ahead, and it is good for `LEEWAY` after that.
+    m.seen.insert(nonce.clone())
+    m.order.push_back((nonce.clone(), now + 2 * LEEWAY))
+    .First
+}
+
+priv shareable service Nonces { fn take(nonce: str, now: i64) -> Use }
+
+priv fn shared_memory(max: u64) -> std.sync.Mutex<Memory> { std.sync.Mutex.new(empty_memory(max)) }
+
+priv layer InMemory(max: u64): Nonces {
+    let memory: std.sync.Mutex<Memory> = shared_memory(max)
+    fn take(nonce: str, now: i64) -> Use { std.sync.Mutex.with(memory, { mut m => take_once(mut m, nonce, now) }) }
+}

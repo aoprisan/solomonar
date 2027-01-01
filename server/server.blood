@@ -9,8 +9,21 @@ pub struct Settings {
     pub port: u16
     /// The one path that the service is at, such as `/meters`.
     pub path: str
+    /// For HTTPS. Without it, passwords can be read on the way, so that is for loopback, or behind a proxy with TLS.
+    pub certificate: Option<Certificate> = .None
     /// How many operations run at the same time.
     pub workers: u64 = 16
+    /// How many more requests may wait for a worker. The next one gets a 503.
+    pub waiting: u64 = 64
+    /// Open connections. The next one is closed at once.
+    pub connections: u64 = 1000
+    /// How long a whole request may take to arrive, and how long a connection may be idle.
+    pub request_ms: u64 = 30_000
+    /// How long to wait for running operations to answer once the server is to stop. Their callers are cut off then, but the
+    /// operations still run to their end, and `run` with them.
+    pub drain_ms: u64 = 10_000
+    /// How many nonces of UsernameTokens are remembered, each for ten minutes. When there is no room, such logins fail.
+    pub nonces: u64 = 100_000
     /// `max_bytes` also bounds what is read from the network.
     pub limits: solomonar.Limits = solomonar.Limits { max_bytes: 1_048_576 }
 }
@@ -21,7 +34,21 @@ pub enum ServeError {
     BadPath
     /// More workers than this process may have, or none.
     BadWorkers { limit: u64 }
+    /// The certificate or key does not parse, the two do not belong together, or it is a certificate
+    /// authority's own, as `openssl req -x509` makes unless told otherwise.
+    BadCertificate
     Io { kind: std.sys.IoKind }
+}
+
+/// How long a client may pause in the middle of a request.
+priv const MAX_PAUSE_MS: u64 = 10_000
+
+/// For TLS, both in PEM. Blood's own TLS speaks 1.3 only, and its authors call it unaudited.
+pub struct Certificate {
+    pub chain: Vec<u8>
+    pub key: std.Redacted<str>
+    /// The host names it is for.
+    pub names: Vec<str>
 }
 
 /// Listening, but not answering yet.
@@ -33,39 +60,37 @@ pub linear struct Server {
 /// Takes the address. The handle stops the server, from any thread, and has to be released.
 pub fn bind(move settings: Settings) -> (Server, http.ServerHandle) needs { std.sys.Net } fails { ServeError } {
     if !is_plain_path(settings.path) { fail .BadPath }
-    let config = http.Config { max_body: settings.limits.max_bytes }
-    let (bound, handle) = http.BoundServer.bind(http.ServerConfig { addr: settings.addr, port: settings.port, config }) catch {
+    if settings.certificate is .Some(c) { tls.ServerIdentity.wipe(move read_identity(c)?) }
+    let config = http.Config { max_body: settings.limits.max_bytes, idle_ms: settings.request_ms, read_progress_ms: std.num.min(settings.request_ms, MAX_PAUSE_MS) }
+    let (bound, handle) = http.BoundServer.bind(http.ServerConfig {
+        addr: settings.addr, port: settings.port, config, max_conns: settings.connections, drain_ms: settings.drain_ms,
+    }) catch {
         std.sys.IoError { kind, .. } => fail .Io { kind }
     }
     (Server { bound: move bound, settings: move settings }, move handle)
 }
 
-/// Answers over plain HTTP until the handle's `shutdown`, then lets running operations end.
-pub fn Server.run(move s: Server) needs { Operations, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServeError } {
+/// Answers until the handle's `shutdown`. Then it takes no more requests, and returns when the running ones have ended.
+pub fn Server.run(move s: Server)
+    needs { Operations, Logins, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ServeError } {
     let Server { bound, settings } = move s
-    let workers = http.WorkerConfig { workers: settings.workers }
-    if settings.workers == 0 || settings.workers > http.WorkerPool.max_workers() {
-        http.BoundServer.close(move bound)
-        fail .BadWorkers { limit: http.WorkerPool.max_workers() }
-    }
-    let pool = http.WorkerPool.new(workers) catch {
-        http.WorkerLimitExceeded { limit, .. } => {
+    let (pool, identity) = prepare(settings) catch {
+        e => {
             http.BoundServer.close(move bound)
-            fail .BadWorkers { limit }
+            fail e
         }
     }
     defer pool.release()
-    let failed: Option<ServeError> = provide { http.SseHub.None, OnWorker(settings.limits) } {
+    let Settings { nonces, limits, path, .. } = settings
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
         scope {
             let working = fork { pool.run() }
             let failed: Option<ServeError> = try {
-                provide { http.WorkerLane.FromPool(pool), Routes(settings.path), http.Ticker.None, http.PipeLane.None } { http.BoundServer.run(move bound)? }
+                match move identity { .Some(own) => http.BoundServer.run_tls(move bound, move own)?, .None => http.BoundServer.run(move bound)? }
                 .None
             } catch {
                 std.sys.IoError { kind, .. } => .Some(.Io { kind })
-                // The router's, and the path was checked.
-                http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.Duplicate { .. } | http.RouteConflict.DuplicateRouteId { .. }
-                | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => .Some(.BadPath)
+                e => .Some(misrouted(e))
             }
             pool.close()
             std.tasks.Task.join_ok(move working)
@@ -75,25 +100,105 @@ pub fn Server.run(move s: Server) needs { Operations, std.tasks.Tasks, std.sys.N
     if failed is .Some(e) { fail e }
 }
 
+/// `run` that also stops on one of `signals`, such as SIGTERM.
+pub fn Server.run_on_signals(move s: Server, signals: std.sys.SignalWatcher)
+    needs { Operations, Logins, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, tls.Tls } fails { ServeError } {
+    let Server { bound, settings } = move s
+    let (pool, identity) = prepare(settings) catch {
+        e => {
+            http.BoundServer.close(move bound)
+            fail e
+        }
+    }
+    defer pool.release()
+    let Settings { nonces, limits, path, .. } = settings
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
+        scope {
+            let working = fork { pool.run() }
+            let failed: Option<ServeError> = try {
+                match move identity { .Some(own) => http.BoundServer.run_tls_on_signals(move bound, move own, signals)?, .None => http.BoundServer.run_on_signals(move bound, signals)? }
+                .None
+            } catch {
+                std.sys.IoError { kind, .. } => .Some(.Io { kind })
+                e => .Some(misrouted(e))
+            }
+            pool.close()
+            std.tasks.Task.join_ok(move working)
+            failed
+        }
+    }
+    if failed is .Some(e) { fail e }
+}
+
+/// The workers, and the server's identity if it speaks TLS.
+priv fn prepare(settings: Settings) -> (http.WorkerPool, Option<tls.Server>) needs { std.tasks.Tasks, tls.Tls } fails { ServeError } {
+    let pool = open_pool(settings)?
+    let .Some(c) = settings.certificate else { return (move pool, .None) }
+    match (try open_identity(c)) {
+        .Ok(own) => (move pool, .Some(move own))
+        .Err(e) => {
+            pool.release()
+            fail e
+        }
+    }
+}
+
+priv fn open_pool(settings: Settings) -> http.WorkerPool needs { std.tasks.Tasks } fails { ServeError } {
+    if settings.workers == 0 { fail .BadWorkers { limit: http.WorkerPool.max_workers() } }
+    let offload = http.OffloadOptions { max_in_flight: settings.workers.saturating_add(settings.waiting) }
+    http.WorkerPool.new(http.WorkerConfig { workers: settings.workers, offload }) catch {
+        http.WorkerLimitExceeded { limit, .. } => fail .BadWorkers { limit }
+    }
+}
+
+priv fn read_identity(c: Certificate) -> tls.ServerIdentity fails { ServeError } {
+    tls.ServerIdentity.from_pem(c.chain, std.bytes.of_str(c.key.expose()), c.names.clone()) catch { _ => fail .BadCertificate }
+}
+
+priv fn open_identity(c: Certificate) -> tls.Server needs { tls.Tls } fails { ServeError } {
+    let own = read_identity(c)?
+    tls.Tls.open_server(tls.ServerConfig { identities: [own], fallback: .Some(0), alpn: ["http/1.1"] }) catch { _ => fail .BadCertificate }
+}
+
+/// What of HTTP is not used here.
+priv layer Unused = { http.SseHub.None, http.Ticker.None, http.PipeLane.None }
+
+/// What the router has against the path. `bind` checks it, so this should not happen.
+priv fn misrouted(_: http.RouteConflict) -> ServeError { .BadPath }
+
 /// Runs on a worker, so an operation that waits holds up nobody else.
-priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operations } {
+priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operations, Logins, Nonces, std.sys.Clock } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let received = Received {
             content_type: req.header("content-type") ?? "",
             soap_action: req.header("soapaction"),
+            authorization: req.header("authorization"),
             body: req.body_bytes().to_vec(),
         }
-        let Reply { status, content_type, body } = answer(received, limits)
-        .Reply(http.Response.bytes(status, move body).with_content_type(content_type))
+        let Reply { status, content_type, body, challenge } = answer(received, limits)
+        let response = http.Response.bytes(status, move body).with_content_type(content_type)
+        .Reply(if challenge { response.with_header("WWW-Authenticate", "Basic realm=\"soap\", charset=\"UTF-8\"") } else { response })
     }
 }
 
-/// The pure parts with the operation between them.
-priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operations } {
-    let call = find_call(Operations.offered(), r, limits) catch { reply => return reply }
+/// The pure parts, with the login and the operation between them.
+priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operations, Logins, Nonces, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let Admitted { call, presented } = find_call(Operations.offered(), r, limits, now) catch { reply => return reply }
+    if presented is .Some(p) {
+        let known = Logins.check(p.attempt) catch { Unavailable { .. } => return fault(call.version, .Receiver, "logins cannot be checked now") }
+        if !known { return if p.basic { challenge() } else { denied(call.version, WRONG) } }
+        if p.nonce is .Some(nonce) {
+            match Nonces.take(nonce, seconds(now)) {
+                .First => {}
+                .Again => return denied(call.version, "the Nonce was used before")
+                .NoRoom => return fault(call.version, .Receiver, "too many logins")
+            }
+        }
+    }
     match (try Operations.perform(call)) {
         .Ok(done) => success(call.version, done)
-        .Err(why) => refused(call.version, why)
+        .Err(why) => refused(call, why)
     }
 }
 

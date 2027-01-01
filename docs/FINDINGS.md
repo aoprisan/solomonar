@@ -414,6 +414,23 @@ messages and finds neither a trap nor a reply that is not an envelope or a 415.
 - **A `BoundServer` cannot be moved into a `fork`**, as it is linear. The task that bound it has to run it, and others stop
   it through the `ServerHandle`.
 
+### Logins, limits and a stop
+
+Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client knows nothing of solomonar.
+
+- **With Basic, over HTTP and over TLS 1.3** (run): 32 connections with 100 requests each, every fourth with a wrong password:
+  2400 answers and 800 times 401, in 0.6 s both times. Users and readings came from files.
+- **UsernameToken** (test): text and digest from our own client over TLS, in both versions, and messages written by hand
+  with a digest from Python. WSS4J and other clients have not been tried against the server.
+- **A digest does not say where the nonce ends**, since it is made of nonce, time and password joined. A nonce that ends in a
+  space could give it to the time, and a caught message would pass again as new. So no spaces are let in around the time
+  (test). Nonces are compared as bytes, as base64 can spell one in several ways.
+- **A client that stops in the middle of a request** gets a 408 after 10 s (run).
+- **SIGTERM** ends the program with status 0 (run), after the running request has its answer (test).
+- **A certificate that `openssl req -x509` makes by default is refused**, as it is a certificate authority's own (run). Add
+  `basicConstraints=critical,CA:FALSE`.
+- **A `service` with a `default` still has to be provided** by whoever calls a function that needs it (compiler).
+
 ## The move to Blood 0.0.30
 
 Done on 2027-01-01, from 0.0.28 to 0.0.30 (`#b47e811c`, tag commit `c28f09053cb2`). No code had to change, and all tests pass.

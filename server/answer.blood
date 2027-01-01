@@ -6,6 +6,7 @@ namespace solomonar.server
 priv struct Received {
     content_type: str
     soap_action: Option<str>
+    authorization: Option<str> = .None
     body: Vec<u8>
 }
 
@@ -13,13 +14,20 @@ priv struct Reply {
     status: u16
     content_type: str
     body: Vec<u8>
+    /// Whether to ask for a login with HTTP Basic.
+    challenge: bool = false
 }
 
-@derive(Copy)
-priv enum FaultCode { Sender, Receiver, VersionMismatch, MustUnderstand }
+priv enum FaultCode { Sender, Receiver, VersionMismatch, MustUnderstand, Security { code: str } }
+
+/// A call, and the login to check before it is done.
+priv struct Admitted {
+    call: Call
+    presented: Option<Presented>
+}
 
 /// The call that `r` asks for, or the reply that says why there is none.
-priv fn find_call(offered: [Operation], r: Received, limits: solomonar.Limits) -> Call fails { Reply } {
+priv fn find_call(offered: [Operation], r: Received, limits: solomonar.Limits, now: std.time.Timestamp) -> Admitted fails { Reply } {
     // Known before the envelope is read, so that a fault can say what is wrong with that too.
     let v: solomonar.SoapVersion = match media_type(r.content_type) {
         "text/xml" => .V11
@@ -37,9 +45,42 @@ priv fn find_call(offered: [Operation], r: Received, limits: solomonar.Limits) -
     if spoken.is_empty() { fail fault(other(v), .VersionMismatch, "the other SOAP version is needed") }
     let fits = [o.clone() for o in spoken if action_fits(o.action, v, r)]
     if fits.is_empty() { fail fault(v, .Sender, "the action is missing or not the operation's") }
-    // No operation can ask for a header yet.
-    if !e.not_understood([]).is_empty() { fail fault(v, .MustUnderstand, "a header is not understood") }
-    Call { operation: fits[0].name.clone(), version: v, request: items[0].clone() }
+    let o = choose(fits, e, r)
+    let known = o.headers.clone()
+    if o.login is .Token { .. } { known.push(security()) }
+    if !e.not_understood(known).is_empty() { fail fault(v, .MustUnderstand, "a header is not understood") }
+    let (presented, stamped): (Option<Presented>, bool) = match o.login {
+        .Open => (.None, false)
+        .Basic => {
+            let sent = r.authorization ?? { fail challenge() }
+            (.Some(Presented { attempt: read_basic(sent) ?? { fail challenge() }, nonce: .None, basic: true }), false)
+        }
+        .Token { kind, timestamp } => (.Some(read_token(e, kind, timestamp, now) catch { Denied { code, why } => fail fault(v, .Security { code }, why) }), timestamp)
+    }
+    let headers: Vec<solomonar.Fragment> = []
+    for name in o.headers { headers.push(block(e, name) ?? { fail fault(v, .Sender, "no ${name.local} header") }) }
+    let user: Option<str> = if presented is .Some(p) { .Some(p.attempt.user.clone()) } else { .None }
+    let call = Call { operation: o.name.clone(), version: v, user, headers, request: items[0].clone(), stamp: if stamped { .Some(now) } else { .None } }
+    Admitted { call, presented }
+}
+
+/// Operations can share an element and an action, and differ in their headers or login. The first one that the message
+/// has all for is meant, or else the first.
+priv fn choose(fits: [Operation], e: solomonar.Envelope, r: Received) -> Operation {
+    let secured = block(e, security()) is .Some(_)
+    for o in fits {
+        let has = secured == (o.login is .Token { .. }) && (r.authorization is .Some(_) || !(o.login is .Basic))
+        for name in o.headers { has = has && block(e, name) is .Some(_) }
+        if has { return o.clone() }
+    }
+    fits[0].clone()
+}
+
+priv fn security() -> solomonar.Name { solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" } }
+
+priv fn block(e: solomonar.Envelope, name: solomonar.Name) -> Option<solomonar.Fragment> {
+    for h in e.headers { if h.block.name == name { return .Some(h.block.clone()) } }
+    .None
 }
 
 priv fn open_envelope(r: Received, v: solomonar.SoapVersion, limits: solomonar.Limits) -> solomonar.Envelope fails { Reply } {
@@ -71,29 +112,39 @@ priv fn success(v: solomonar.SoapVersion, move done: Done) -> Reply {
     soap(v, 200, move body)
 }
 
-priv fn refused(v: solomonar.SoapVersion, why: Refusal) -> Reply {
-    fault(v, match why.blame { .Sender => .Sender, .Receiver => .Receiver }, why.why, why.detail)
+priv fn refused(c: Call, why: Refusal) -> Reply {
+    fault(c.version, match why.blame { .Sender => .Sender, .Receiver => .Receiver }, why.why, why.detail, c.stamp)
 }
 
-priv fn fault(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment> = .None) -> Reply {
+priv fn denied(v: solomonar.SoapVersion, why: str) -> Reply { fault(v, .Security { code: "FailedAuthentication" }, why) }
+
+/// What HTTP Basic has for a login that is missing or wrong, which is no fault.
+priv fn challenge() -> Reply { Reply { challenge: true, ..plain(401, "$WRONG\n") } }
+
+priv fn fault(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment> = .None, stamp: Option<std.time.Timestamp> = .None) -> Reply {
     // SOAP 1.1 has one status for every fault.
-    let status: u16 = if v is .V12 && code is .Sender { 400 } else { 500 }
-    let body = fault_envelope(v, code, why, detail) catch {
+    let status: u16 = if v is .V12 && (code is .Sender || code is .Security { .. }) { 400 } else { 500 }
+    let body = fault_envelope(v, code, why, detail, stamp) catch {
         // The operation put something in it that XML cannot carry.
         solomonar.EncodeError.Text { .. } | solomonar.EncodeError.Date | solomonar.EncodeError.Fragment => return plain(500, "the fault cannot be written\n")
     }
     soap(v, status, move body)
 }
 
-priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment>) -> Vec<u8> fails { solomonar.EncodeError } {
+priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment>, stamp: Option<std.time.Timestamp>) -> Vec<u8> fails { solomonar.EncodeError } {
     let ns = v.uri()
-    solomonar.write_envelope(v, { mut _w => }, { mut w =>
+    solomonar.write_envelope(v, { mut w => write_stamp(v, stamp, mut w)? }, { mut w =>
         w.start(ns, "Fault")
         // `soap` is what `write_envelope` calls the envelope's namespace.
         match v {
             .V11 => {
-                let name = match code { .Sender => "Client", .Receiver => "Server", .VersionMismatch => "VersionMismatch", .MustUnderstand => "MustUnderstand" }
-                w.field("", "faultcode", "soap:$name")?
+                match code {
+                    .Security { code: c } => write_code("", "faultcode", c, mut w)?
+                    .Sender => w.field("", "faultcode", "soap:Client")?
+                    .Receiver => w.field("", "faultcode", "soap:Server")?
+                    .VersionMismatch => w.field("", "faultcode", "soap:VersionMismatch")?
+                    .MustUnderstand => w.field("", "faultcode", "soap:MustUnderstand")?
+                }
                 w.field("", "faultstring", why)?
                 if detail is .Some(d) {
                     w.start("", "detail")
@@ -102,9 +153,14 @@ priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, deta
                 }
             }
             .V12 => {
-                let name = match code { .Sender => "Sender", .Receiver => "Receiver", .VersionMismatch => "VersionMismatch", .MustUnderstand => "MustUnderstand" }
+                let name = match code { .Sender | .Security { .. } => "Sender", .Receiver => "Receiver", .VersionMismatch => "VersionMismatch", .MustUnderstand => "MustUnderstand" }
                 w.start(ns, "Code")
                 w.field(ns, "Value", "soap:$name")?
+                if code is .Security { code: c } {
+                    w.start(ns, "Subcode")
+                    write_code(ns, "Value", c, mut w)?
+                    w.end()
+                }
                 w.end()
                 w.start(ns, "Reason")
                 w.start(ns, "Text")
@@ -122,6 +178,27 @@ priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, deta
         w.end()
     })?
 }
+
+/// A code of WS-Security. It is a name in the text, so the element has to say what its prefix means.
+priv fn write_code(uri: str, local: str, code: str, mut w: solomonar.Writer) fails { solomonar.EncodeError } {
+    let xml = "<Code xmlns:wsse=\"${solomonar.WSSE_NS}\">wsse:$code</Code>"
+    w.field(uri, local, solomonar.Fragment { name: solomonar.Name { uri: uri.clone(), local: local.clone() }, xml })?
+}
+
+/// The Security header of a reply, for clients whose policy has a Timestamp in both directions.
+priv fn write_stamp(v: solomonar.SoapVersion, stamp: Option<std.time.Timestamp>, mut w: solomonar.Writer) fails { solomonar.EncodeError } {
+    let .Some(now) = stamp else { return }
+    let at = seconds(now)
+    w.start_prefixed("wsse", solomonar.WSSE_NS, "Security")
+    w.must_understand(v)
+    w.start_prefixed("wsu", solomonar.WSU_NS, "Timestamp")
+    w.field(solomonar.WSU_NS, "Created", utc(at))?
+    w.field(solomonar.WSU_NS, "Expires", utc(at + LEEWAY))?
+    w.end()
+    w.end()
+}
+
+priv fn utc(seconds: i64) -> solomonar.DateTime { solomonar.DateTime.from_timestamp(std.time.Timestamp { ns: seconds * 1_000_000_000 }) }
 
 priv fn other(v: solomonar.SoapVersion) -> solomonar.SoapVersion { match v { .V11 => .V12, .V12 => .V11 } }
 

@@ -10,9 +10,13 @@ priv layer Live = {
 
 priv const PLAIN: http.ClientReactorConfig = http.ClientReactorConfig { allow_private_ips: true, allow_http: true }
 
-priv fn ask(port: u16, version: solomonar.SoapVersion, serial: str, action: str = ACTION) -> Result<ReadMeterResponse, solomonar.CallError>
+priv const USER: str = "ana"
+/// Made up, with a space and letters outside ASCII.
+priv const PASSWORD: str = "r&d <\u{219}i>"
+
+priv fn ask(port: u16, version: solomonar.SoapVersion, serial: str, action: str = ACTION, password: str = PASSWORD) -> Result<ReadMeterResponse, solomonar.CallError>
     needs { http.Client, std.sys.Clock, std.sys.Random } {
-    let e = solomonar.Endpoint { url: "http://127.0.0.1:$port/readings", version, timeout: http.ClientTimeout { total_ms: 10_000 } }
+    let e = solomonar.Endpoint { url: "http://127.0.0.1:$port/readings", version, auth: .Basic { user: USER, password: std.Redacted.new(password.clone()) }, timeout: http.ClientTimeout { total_ms: 10_000 } }
     try solomonar.call<ReadMeter, ReadMeterResponse>(e, action, ReadMeter { serial: serial.clone() })
 }
 
@@ -23,8 +27,10 @@ test "a reading from a file, in both versions" {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
         let file = dir.join("readings.txt")?
-        provide { FromFile(file) } {
-            let (server, handle) = solomonar.server.bind(settings(["127.0.0.1", "0", file.clone()]) ?? { assert false; return })?
+        let users = dir.join("users.txt")?
+        save(users, "bo x\n$USER $PASSWORD\n")
+        provide { FromFile(file), UsersFromFile(users) } {
+            let (server, handle) = solomonar.server.bind(settings(["127.0.0.1", "0", file.clone(), users.clone()]) ?? { assert false; return })?
             defer handle.release()
             let port = handle.port()
             let asked = scope {
@@ -33,6 +39,7 @@ test "a reading from a file, in both versions" {
                         save(file, "A&1 1234.50\nB-\u{219}2 7\nC x\n")
                         assert ask(port, v, "A&1") is .Ok(r) && r.serial == "A&1" && "${r.value}" == "1234.50"
                         assert ask(port, v, "B-\u{219}2") is .Ok(r) && "${r.value}" == "7"
+                        assert ask(port, v, "A&1", ACTION, "x") is .Err(.NotSoap { status: 401, .. })
                         // It is read again each time.
                         save(file, "A&1 1235.75\n")
                         assert ask(port, v, "A&1") is .Ok(r) && "${r.value}" == "1235.75"
@@ -57,8 +64,26 @@ test "a reading from a file, in both versions" {
     }
 }
 
+test "a file of users" {
+    provide { Live } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let users = dir.join("users.txt")?
+        provide { UsersFromFile(users) } {
+            let right = solomonar.server.Attempt.with_password(USER, std.Redacted.new(PASSWORD.clone()))
+            assert (try solomonar.server.Logins.check(right)) is .Err(_)
+            save(users, "bo x\n$USER $PASSWORD\n")
+            assert solomonar.server.Logins.check(right)?
+            for (user, password) in [(USER, "x"), ("bo", PASSWORD), ("nobody", "x"), ("", "")] {
+                assert !solomonar.server.Logins.check(solomonar.server.Attempt.with_password(user, std.Redacted.new(password.clone())))?
+            }
+        }
+    }
+}
+
 test "the arguments" {
-    assert settings(["0.0.0.0", "8080", "f"]) is .Some(s) && s.addr == http.ANY_ADDR && s.port == 8080
-    assert settings(["127.0.0.1", "8080"]) is .None
-    for args in [["localhost", "8080", "f"], ["127.0.0.1", "70000", "f"]] { assert settings(args) is .None }
+    assert settings(["0.0.0.0", "8080", "f", "u"]) is .Some(s) && s.addr == http.ANY_ADDR && s.port == 8080
+    assert settings(["127.0.0.1", "8080", "f", "u", "c", "k", "n"]) is .Some(_)
+    for args in [["localhost", "8080", "f", "u"], ["127.0.0.1", "70000", "f", "u"]] { assert settings(args) is .None }
+    assert settings(["127.0.0.1", "8080", "f"]) is .None && settings(["127.0.0.1", "8080", "f", "u", "c"]) is .None
 }
