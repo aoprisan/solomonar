@@ -211,11 +211,6 @@ test "what may be anything is a fragment" {
         assert got.contains("    /// Not checked: what is in it, which may be anything.\n    @solomonar.Xml(name: \"zone\") pub zone: solomonar.Nillable<solomonar.Fragment>\n") && got.contains("pub more: Vec<solomonar.Fragment>")
         let any = "solomonar.Fragment { name: solomonar.Name { uri: \"\", local: \"any\" }, xml: \"<any/>\" }"
         assert got.contains("        zone: .Value($any),\n        more: [$any],\n")
-        // One that has to be there, or has company, is not known.
-        for (from, to) in [(" minOccurs=\"0\"", ""), ("<xs:any ", "<xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/><xs:any ")] {
-            let got = sample("<xs:element name=\"zone\" type=\"m:Zone\"/>", std.text.replace(zone, from, to)) catch { Refused { why } => why.clone(), _ => ? }
-            assert got.contains("`any` is not supported") || got.contains("`attribute` is not supported")
-        }
     }
 }
 
@@ -241,7 +236,9 @@ test "what is not understood is refused by name" {
             ("<xs:complexType/>", "<xs:complexType><xs:all><xs:any/></xs:all></xs:complexType>", "Ping: `any` in an `all` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:all minOccurs=\"0\"/></xs:complexType>", "Ping: `minOccurs=\"0\"` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:element name=\"b\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "Ping: `all` next to other elements is not supported"),
-            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>", "Ping: `any`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/><xs:element name=\"a\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "Ping: an `any` before other elements is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any other=\"1\"/></xs:sequence></xs:complexType>", "Ping: `other=\"1\"` is not supported"),
+            ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:any/></xs:choice></xs:complexType>", "`any` in a `choice` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence maxOccurs=\"2\"/></xs:complexType>", "`maxOccurs=\"2\"`"),
             ("<xs:complexType/>", extends("m:Gone", ""), "Ping: complexType `Gone`"),
             ("<xs:complexType/>", extends("m:Reading", "<xs:sequence><xs:element name=\"peak\" type=\"xs:int\"/></xs:sequence>"), "Ping: two of its parts would be called `peak`"),
@@ -256,7 +253,6 @@ test "what is not understood is refused by name" {
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/></xs:choice></xs:complexType>", "Ping/a: `minOccurs=\"0\"` in a `choice`"),
             ("<xs:complexType/>", "<xs:complexType><xs:choice><xs:element name=\"a\" type=\"xs:int\"/><xs:element name=\"A\" type=\"xs:int\"/></xs:choice></xs:complexType>", "Ping: a `choice`: two of its elements would be called `A`"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:choice><xs:element name=\"a\" type=\"xs:int\"/></xs:choice><xs:element name=\"choice\" type=\"xs:int\"/></xs:sequence></xs:complexType>", "two of its parts would be called `choice`"),
-            ("<xs:complexType/>", "<xs:complexType><xs:anyAttribute/></xs:complexType>", "Ping: `anyAttribute`"),
             ("<xs:complexType/>", "<xs:complexType><xs:group/></xs:complexType>", "a `group` without a name"),
             ("<xs:complexType/>", "<xs:complexType><xs:group ref=\"m:Gone\"/></xs:complexType>", "Ping: group `Gone`"),
             ("<xs:complexType/>", "<xs:complexType><xs:attributeGroup ref=\"m:Gone\"/></xs:complexType>", "Ping: attributeGroup `Gone`"),
@@ -339,10 +335,28 @@ test "the sample of a choice ends if it can" {
     }
 }
 
+test "anything after the known elements, and other attributes" {
+    provide { std.sys.SystemFs } {
+        let any = "solomonar.Fragment { name: solomonar.Name { uri: \"\", local: \"any\" }, xml: \"<any/>\" }"
+        // What .NET sends for a DataSet.
+        let set = sample("<xs:element ref=\"xs:schema\"/><xs:any/>", "")?
+        assert set.contains("@solomonar.Xml(name: \"schema\", ns: \"$XSD\") pub schema: solomonar.Fragment\n    /// Whatever else is in it.\n    /// Not checked: that there is exactly one.\n    @solomonar.Xml(rest: true) pub others: Vec<solomonar.Fragment>\n}")
+        assert set.contains("        schema: $any,\n        others: [$any],\n")
+        let two = sample("<xs:element name=\"others\" type=\"xs:int\"/><xs:any minOccurs=\"0\" maxOccurs=\"unbounded\" processContents=\"lax\"/><xs:any namespace=\"urn:a&amp;&quot;b\" maxOccurs=\"3\"/>", "")?
+        assert two.contains("    /// Not checked: 1 to 3 times, only from `urn:a&\"b`.\n    @solomonar.Xml(rest: true) pub other_elements: ")
+        assert two.contains("other_elements: [solomonar.Fragment { name: solomonar.Name { uri: \"urn:a&\\\"b\", local: \"any\" }, xml: \"<any xmlns=\\\"urn:a&amp;&quot;b\\\"/>\" }],")
+        let free = sample("<xs:element name=\"a\" type=\"xs:int\"/><xs:any minOccurs=\"0\" maxOccurs=\"unbounded\"/>", "")?
+        assert free.contains("others: [],") && free.contains("    /// Whatever else is in it.\n    @solomonar.Xml(rest: true) pub others")
+        assert sample("<xs:element name=\"a\" type=\"xs:int\"/><xs:any namespace=\"urn:a urn:b\"/>", "")?.contains("others: [$any],")
+        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"b\" type=\"xs:int\"/><xs:anyAttribute namespace=\"##other\"/></xs:complexType>")
+        assert generate(std.bytes.of_str(w), [], "a", ["Ping"])?.contains("pub b: Option<i32>\n    // It may have other attributes, which are not read.\n}")
+    }
+}
+
 test "an `all` may have attributes" {
     provide { std.sys.SystemFs } {
-        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:attribute name=\"b\" type=\"xs:int\"/></xs:complexType>")
-        assert generate(std.bytes.of_str(w), [], "a", ["Ping"])?.contains("any_order: true)\npub struct Ping {\n    @solomonar.Xml(name: \"a\") pub a: i32\n    @solomonar.Xml(name: \"b\", attr: true) pub b: Option<i32>\n}")
+        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:all><xs:element name=\"a\" type=\"xs:int\"/></xs:all><xs:attribute name=\"b\" type=\"xs:int\"/><xs:anyAttribute/></xs:complexType>")
+        assert generate(std.bytes.of_str(w), [], "a", ["Ping"])?.contains("any_order: true)\npub struct Ping {\n    @solomonar.Xml(name: \"a\") pub a: i32\n    @solomonar.Xml(name: \"b\", attr: true) pub b: Option<i32>\n    // It may")
     }
 }
 

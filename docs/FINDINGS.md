@@ -316,6 +316,14 @@ its stand-in were valid by libxml2. The code for WSDLs read before is the same t
 **How it was checked:** the made-up parcels got three choices. libxml2 found requests and replies valid.
 Not checked: a real service with one.
 
+## Choices made for an `xs:any` after other elements
+
+- **Kept, not dropped**, as with an element that may hold anything. An extension that a service adds later shows up there.
+- **Only at the end.** Before other elements, what belongs to the `any` would depend on what comes after it.
+- **Other attributes are still ignored**, as everywhere, and the code says so where the schema allows them.
+
+Not checked: a real reply with such elements, or with a .NET `DataSet`.
+
 ## Choices made for `xs:all`
 
 - **The element is put in order, then read as any other**, so the errors are the same. It costs one more copy of each

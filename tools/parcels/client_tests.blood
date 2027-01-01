@@ -93,8 +93,12 @@ pub struct SendParcel {
     @solomonar.Xml(name: "Weight") pub weight: Weight
     @solomonar.Xml(name: "Remark", ns: "urn:example:addresses") pub remark: Option<solomonar.Nillable<str>>
     @solomonar.Xml(choice: true) pub choice: SendParcelChoice
+    /// Whatever else is in it.
+    /// Not checked: 0 to 2 times, only from `##other`.
+    @solomonar.Xml(rest: true) pub others: Vec<solomonar.Fragment>
     @solomonar.Xml(name: "password", attr: true) pub password: Option<std.Redacted<str>>
     @solomonar.Xml(name: "lang", attr: true, ns: "http://www.w3.org/XML/1998/namespace") pub lang: Option<str>
+    // It may have other attributes, which are not read.
 }
 
 impl solomonar.Message for SendParcel {

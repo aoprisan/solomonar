@@ -35,6 +35,8 @@ pub struct XmlAttrs {
     pub text: bool = false
     /// On a field: one of several elements, as the field's `Choice` says.
     pub choice: bool = false
+    /// On a field, the last of the elements: a `Vec<solomonar.Fragment>` of all that are left, as an `xs:any` allows.
+    pub rest: bool = false
     /// On the struct: its elements may come in any order, as in an `xs:all`. They are written in the order of the fields.
     pub any_order: bool = false
 }
@@ -57,7 +59,7 @@ pub struct ScalarAttrs {
 priv enum Many { One, Optional, List }
 
 @derive(Copy, Eq)
-priv enum Place { Attr, Text, Choice, Child }
+priv enum Place { Attr, Text, Choice, Rest, Child }
 
 priv struct Part { field: std.meta.Field, uri: str, local: str, place: Place, many: Many, item: std.meta.Ty }
 
@@ -69,6 +71,8 @@ priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails 
     if text && (attr || std.meta.has_attr(f.attrs, "name")? || std.meta.has_attr(f.attrs, "ns")?) { fail refuse(f.name, "the element's own text has no name") }
     let choice = std.meta.attr_bool(f.attrs, "choice")?
     if choice && (attr || text || std.meta.has_attr(f.attrs, "name")? || std.meta.has_attr(f.attrs, "ns")?) { fail refuse(f.name, "the names of a choice are on its variants") }
+    let rest = std.meta.attr_bool(f.attrs, "rest")?
+    if rest && (attr || text || choice || std.meta.has_attr(f.attrs, "name")? || std.meta.has_attr(f.attrs, "ns")?) { fail refuse(f.name, "the elements that are left have names of their own") }
     let local = std.meta.attr_str(f.attrs, "name", f.name)?
     if !is_ncname(local) { fail refuse(f.name, "`$local` is not an XML name") }
     // Unprefixed attributes are in no namespace, whatever their element is in.
@@ -81,8 +85,9 @@ priv fn plan_part(s: std.meta.Schema, f: std.meta.Field, ns: str) -> Part fails 
         (Many.One, f.ty)
     }
     if attr && many is .List { fail refuse(f.name, "an attribute occurs once, so it cannot be a `Vec`") }
+    if rest && !(many is .List) { fail refuse(f.name, "the elements that are left are a `Vec<solomonar.Fragment>`") }
     if text && !(many is .One) { fail refuse(f.name, "an element always has its text, if only an empty one, so it cannot be an `Option` or a `Vec`") }
-    Part { field: f.clone(), uri, local, place: if attr { .Attr } else if text { .Text } else if choice { .Choice } else { .Child }, many, item }
+    Part { field: f.clone(), uri, local, place: if attr { .Attr } else if text { .Text } else if choice { .Choice } else if rest { .Rest } else { .Child }, many, item }
 }
 
 priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
@@ -91,8 +96,8 @@ priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
         fail refuse("", "`solomonar.Xml` is derived for plain structs and enumerations")
     }
     let header = std.meta.def_attrs(s, s.target)
-    if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? || std.meta.has_attr(header, "text")? || std.meta.has_attr(header, "choice")? {
-        fail refuse("", "`name`, `attr`, `text` and `choice` belong on a field; `Message` names the element")
+    if std.meta.has_attr(header, "name")? || std.meta.has_attr(header, "attr")? || std.meta.has_attr(header, "text")? || std.meta.has_attr(header, "choice")? || std.meta.has_attr(header, "rest")? {
+        fail refuse("", "`name`, `attr`, `text`, `choice` and `rest` belong on a field; `Message` names the element")
     }
     if !fields.is_empty() && !std.meta.has_attr(header, "ns")? {
         fail refuse("", "say which namespace the elements are in: `@solomonar.Xml(ns: \"...\")`, or `ns: \"\"` for none")
@@ -103,11 +108,12 @@ priv fn plan_parts(s: std.meta.Schema) -> Vec<Part> fails { std.meta.Refused } {
     for f in fields {
         if std.meta.has_attr(f.attrs, "any_order")? { fail refuse(f.name, "`any_order` belongs on the struct") }
         let part = plan_part(s, f, ns)?
-        if any_order && (part.place == .Choice || part.place == .Text) { fail refuse(f.name, "elements in any order are all fields of their own") }
+        if any_order && part.place != .Child && part.place != .Attr { fail refuse(f.name, "elements in any order are all fields of their own") }
         for p in parts {
             if p.place == .Text && part.place != .Attr || part.place == .Text && p.place != .Attr {
                 fail refuse(f.name, "next to the element's own text, there can only be attributes")
             }
+            if p.place == .Rest && part.place != .Attr { fail refuse(f.name, "nothing can follow the elements that are left") }
             if p.place == part.place && p.local == part.local && p.uri == part.uri {
                 fail refuse(f.name, "`${part.local}` is already the name of `${p.field.name}`")
             }
@@ -133,6 +139,7 @@ priv fn derive_write(mut b: std.meta.Builder, parts: [Part]) -> std.meta.Expr {
                 (.Choice, .Optional) => quote { derive_write_optional_choice::<$(p.item)>(mut $w, $value)? }
                 (.Choice, .List) => quote { derive_write_choices::<$(p.item)>(mut $w, $value)? }
                 (.Choice, _) => quote { derive_write_choice::<$(p.item)>(mut $w, $value)? }
+                (.Rest, _) => quote { Writer.rest(mut $w, $value)? }
                 (.Attr, .Optional) => quote { derive_write_optional_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
                 (.Attr, _) => quote { derive_write_attr::<$(p.item)>(mut $w, $uri, $local, $value)? }
                 (_, .Optional) => quote { Writer.optional::<$(p.item)>(mut $w, $uri, $local, $value)? }
@@ -155,6 +162,7 @@ priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]
             (.Choice, .Optional) => quote { Cursor.optional_choice::<$(p.item)>(mut $c)? }
             (.Choice, .List) => quote { Cursor.choices::<$(p.item)>(mut $c)? }
             (.Choice, _) => quote { Cursor.choice::<$(p.item)>(mut $c)? }
+            (.Rest, _) => quote { Cursor.rest(mut $c)? }
             (.Attr, .Optional) => quote { Cursor.attr::<$(p.item)>($c, $uri, $local)? }
             (.Attr, _) => quote { Cursor.required_attr::<$(p.item)>($c, $uri, $local)? }
             (_, .Optional) => quote { Cursor.optional::<$(p.item)>(mut $c, $uri, $local)? }
