@@ -35,6 +35,8 @@ priv struct Gen {
     priv samples: Vec<Sample>
     /// The names of a complexType and of one that says it extends or restricts it.
     priv kin: Vec<(solomonar.Name, solomonar.Name)>
+    /// Structs, each with the type of a field that has to be there, once.
+    priv needs: Vec<(str, str)>
     /// The structs of global elements, by name.
     priv elements: Vec<(str, solomonar.Name)>
 }
@@ -485,6 +487,12 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
                 .Text => write_text(mut g, p, name, taken, mut sample)?
             }
             if taken.contains(field) { fail Refused { why: "$at: two of its parts would be called `$field`" } }
+            if p.role is .Attr {
+                // Its name and namespace, as they stand in the code.
+                let from = std.text.find(code, "@solomonar.Xml(") ?? 0
+                let named = code[from..(std.text.find(code, ") pub ") ?? from) + 1]
+                if fields.contains(named) { fail Refused { why: "$at: it has an attribute twice, which would be called `$field`" } }
+            }
             taken.push(field)
             fields.push(code)
             traits = both(traits, own)
@@ -834,10 +842,25 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
     let t = typed(mut g, p, owner)?
     let times = repeat(mut t, mut sample)?
     note_use(mut sample, t.value, t.kind)
+    // An `Option` or a `Vec` of a type is none of the structs, and so needs nothing.
+    g.needs.push((owner.clone(), t.ty.clone()))
     let field = snake(t.name.local)?
     sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
     let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
     (field, "${not_checked(joined(t.kind.unchecked, times))}${t.meaning}    @solomonar.Xml(name: ${quoted(t.name.local)?}$other) pub $field: ${t.ty}\n", t.traits)
+}
+
+/// Refuses a struct that has to have itself in it, at once or by way of others: no message is that long.
+priv fn refuse_endless(g: Gen) fails { Refused } {
+    let left = [(a.clone(), b.clone()) for (a, b) in g.needs]
+    loop {
+        // What needs nothing that is left is no part of a circle.
+        let next = [(a.clone(), b.clone()) for (a, b) in left if [x == b for (x, _) in left].contains(true)]
+        if next.is_empty() { return }
+        // The first was written while the one that it needs was not done, so it is in the circle itself.
+        if next.len() == left.len() { fail Refused { why: "the type `${left[0].0}` has to have another `${left[0].0}` in it, without end" } }
+        left = next
+    }
 }
 
 priv fn joined(a: str, b: str) -> str { if a == "" || b == "" { "$a$b" } else { "$a, $b" } }

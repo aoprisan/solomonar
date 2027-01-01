@@ -304,6 +304,12 @@ test "attributes" {
             let said = attribute(attrs, inside)?
             if !said.contains(why) { std.test.assert_eq_str(attrs, said, why) }
         }
+        let twice = "<xs:attribute name=\"a\" type=\"xs:int\"/>"
+        assert refusal(meters()?, "<xs:complexType/>", "<xs:complexType>$twice$twice</xs:complexType>").contains("Ping: it has an attribute twice, which would be called `a_attr`")
+        // One name in two namespaces is two attributes, in either order.
+        for both in ["<xs:attribute ref=\"m:a\"/>$twice", "$twice<xs:attribute ref=\"m:a\"/>"] {
+            assert refusal(meters()?, "<xs:element name=\"Ping\"><xs:complexType/>", "<xs:attribute name=\"a\" type=\"xs:int\"/><xs:element name=\"Ping\"><xs:complexType>$both</xs:complexType>") == "no refusal"
+        }
         let wanted = std.text.replace(meters()?, "targetNamespace=\"urn:example:meters\"", "targetNamespace=\"urn:example:meters\" attributeFormDefault=\"qualified\"")
         assert refusal(wanted, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\"/></xs:complexType>").contains("an attribute that is `qualified`")
         assert refusal(wanted, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\" form=\"unqualified\"/></xs:complexType>") == "no refusal"
@@ -451,6 +457,25 @@ test "types that stand for others" {
     }
 }
 
+/// A complexType with one element of another type.
+priv fn holds(name: str, other: str, how: str) -> str { "<xs:complexType name=\"$name\"><xs:sequence><xs:element name=\"x\" type=\"$other\"$how/></xs:sequence></xs:complexType>" }
+
+test "a type that has to have itself in it" {
+    provide { std.sys.SystemFs } {
+        let top = "<xs:element name=\"top\" type=\"m:A\"/>"
+        for (types, name) in [
+            (holds("A", "m:A", ""), "A"), ("${holds("A", "m:B", "")}${holds("B", "m:C", "")}${holds("C", "m:B", "")}", "B C"),
+            ("${holds("A", "m:B", " minOccurs=\"0\"")}${holds("B", "m:B", "")}", "B"),
+        ] {
+            let said = refusal(meters()?, "<xs:element name=\"Ping\"><xs:complexType/>", "$types<xs:element name=\"Ping\"><xs:complexType><xs:sequence>$top</xs:sequence></xs:complexType>")
+            assert said.contains(" in it, without end") && [said.contains("the type `$n` has to have another `$n` ") for n in std.text.split(name, " ")].contains(true)
+        }
+        for how in [" minOccurs=\"0\"", " maxOccurs=\"9\"", " nillable=\"true\""] {
+            assert sample(top, "${holds("A", "m:B", "")}${holds("B", "m:A", how)}")?.contains("struct B {")
+        }
+    }
+}
+
 test "headers of the reply" {
     provide { std.sys.SystemFs } {
         let back = std.text.replace(WHO, "<soap:header", "$WHO<soap:header")
@@ -543,5 +568,26 @@ test "names" {
     assert (try snake("_")) is .Err(_)
     for (name, secret) in [("Password", true), ("oldPassword", true), ("PassWord", true), ("userpassword", true), ("PWD", true), ("AccessToken", true), ("client_secret", true), ("Secretary", false), ("Tokens", false), ("Name", false)] {
         assert is_secret(name)? == secret
+    }
+}
+
+test "a damaged wsdl is an answer, not a crash" {
+    provide { std.sys.SystemFs } {
+        let good = std.sys.Fs.read("fixtures/synthetic/parcels.wsdl")?
+        let spans = std.text.split(std.text.from_utf8(good)?, "<")
+        let (written, refused): (u64, u64) = (0, 0)
+        verify.property(seed: 86, trials: 400) { mut t =>
+            // Tags left out, put twice or in another place, and a byte changed.
+            let parts = [s.clone() for s in spans]
+            for _ in 0..1 + t.pick(2) {
+                let (at, other) = (1 + t.pick(parts.len() - 1), 1 + t.pick(parts.len() - 1))
+                match t.pick(3) { 0 => parts[at] = parts[other].clone(), 1 => parts[at] = "${parts[at]}<${parts[other]}", _ => {} }
+            }
+            let doc = std.bytes.of_str(std.text.join(parts, "<"))
+            if t.bool() { doc[t.pick(doc.len())] = [0x20u8, 0x22, 0x3A, 0x61, 0x41, 0x30, 0xE9, 0x7B][t.pick(8)] }
+            if (try generate(doc, [], "a", [], [Side.Client, .Server][t.pick(2)])) is .Ok(_) { written += 1 } else { refused += 1 }
+            true
+        }
+        assert written > 5 && refused > 100
     }
 }

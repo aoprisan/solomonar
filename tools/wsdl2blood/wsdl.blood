@@ -44,7 +44,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
     let root = open(whole(wsdl)?)?
     if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
     let target = root.attr("", "targetNamespace") ?? ""
-    let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [], kin: [], elements: [] }
+    let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [], kin: [], needs: [], elements: [] }
     let server = ServerCode { table: "", arms: "", replies: "", declared: "", reply_headers: "", login: false, roots: [] }
     if side is .Server { g.named.push(Named { key: "", name: "Standin", traits: .CopyAndEq, sample: "" }) }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
@@ -75,6 +75,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
             .Server => add_operation(mut server, o, types)?
         }
     }
+    refuse_endless(g)?
     match side {
         .Client => "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
         .Server => write_server(g, server, namespace_name)
