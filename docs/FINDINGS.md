@@ -276,6 +276,19 @@ libxml2 checked each reply against the schema of its file.
 - Of 28 deliberate mistakes in the new code the tests missed 7. Tests were added, and catch them all.
 - Not checked: how a real service differs from its WSDL.
 
+## Choices made for types that extend others
+
+- **A struct has all fields, the base's first**, each in the namespace of the schema it comes from. Blood has no
+  inheritance, and a copy of the base inside would not show that its elements are on the same level.
+- **`solomonar.Unread` is for what may be anything.** Dropping it is a loss, so it is a type that one sees. Written, it
+  is an empty element, which such a type allows.
+- **A bug found on the way:** types of one name in two namespaces shared the types written inside them. Each has its
+  own now.
+
+**How it was checked:** as for the written servers, now with 333 operations, 676 calls and 676 valid replies. Of the
+real files only one is left that `wsdl2blood` does not read. It is rpc/encoded, which is out of scope. Of 15 deliberate
+mistakes the tests missed 2: one showed a missing test, the other a line that did nothing. Not checked: a real reply with such a type.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

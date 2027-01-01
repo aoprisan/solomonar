@@ -40,6 +40,7 @@ impl solomonar.Message for SetValve {
 @derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "")
 pub struct ValveState {
+    @solomonar.Xml(name: "At", ns: "urn:example:valves") pub at: Option<solomonar.DateTime>
     @solomonar.Xml(name: "opening") pub opening: solomonar.Nillable<f64>
     @solomonar.Xml(name: "flow") pub flow: Vec<f32>
 }

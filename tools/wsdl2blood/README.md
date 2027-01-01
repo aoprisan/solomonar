@@ -10,7 +10,7 @@ blood run wsdl2blood.main -- service.wsdl my.namespace OneOperation Another
 With `--server` it writes the other end, a [stand-in](#stand-ins).
 
 It reads document/literal over SOAP 1.1 or 1.2, and of XML Schema: sequences of elements (optional,
-nillable, repeated, nested), the scalars solomonar has, enumerations, and other restrictions. A rule that
+nillable, repeated, nested), types that extend others, the scalars solomonar has, enumerations, and other restrictions. A rule that
 the code cannot check, such as a pattern, becomes a `Not checked:` comment on the field.
 
 - **SOAP header:** an operation that takes one gets a `header` parameter.
@@ -19,10 +19,14 @@ the code cannot check, such as a pattern, becomes a `Not checked:` comment on th
 - **Schemas in other files** are read when the import is a relative path to an `.xsd`. Nothing is fetched.
 - **Passwords:** a text named like one is a `std.Redacted<str>`, which is not printed. A type with one inside
   has no `==`.
+- **Extended types:** a struct has the fields of the types that its own extends, first. Where a service sends such a
+  type in place of the one that the WSDL names (`xsi:type`), what it adds is an error.
+- **Anything at all:** an `xs:anyType`, or a type that is only an optional `xs:any`, such as .NET's time zones, is a
+  `solomonar.Unread`. What is in it is dropped, and the field's comment says so.
 - **`xs:integer`** is an `i64`; a longer number in a reply is an error.
 
 Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, headers
-in replies, `choice`, `all`, `any`, attributes, extensions, defaults, one-way calls, and any other WS-Policy
+in replies, `choice`, `all`, `any`, attributes, other restrictions of types, defaults, one-way calls, and any other WS-Policy
 or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
 - Declared faults are not turned into types. `Fault.detail` has their XML.

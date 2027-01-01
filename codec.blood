@@ -174,6 +174,28 @@ pub fn Cursor.skip_rest(mut c: Cursor) fails { DecodeError } {
     }
 }
 
+/// An element that may hold anything (`xs:anyType`, or nothing but an `xs:any`). What is in it is dropped, and
+/// writing one gives an empty element.
+@derive(Copy, Eq, Show)
+pub struct Unread {}
+
+impl Xml for Unread {
+    fn write_xml(_: Self, mut _w: Writer) fails { EncodeError } {}
+
+    fn read_xml(mut c: Cursor) -> Self fails { DecodeError } {
+        let depth: u64 = 1
+        while depth > 0 {
+            match pull(mut c)? {
+                .Start { .. } => depth += 1
+                .End { .. } => depth -= 1
+                .Text { .. } => {}
+            }
+        }
+        c.ahead = .Close
+        Unread {}
+    }
+}
+
 pub fn Writer.scalar<T: Scalar>(mut w: Writer, x: T) fails { EncodeError } { w.text(T.to_xsd(x)?)? }
 
 pub fn Writer.field<T: Xml>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } {
