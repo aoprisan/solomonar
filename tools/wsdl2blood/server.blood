@@ -7,17 +7,20 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
     let more = ""
     if o.login { more.push(", login: login()") }
     if t.header is .Some(head) { more.push(", header: .Some(solomonar.Message.element<$head>())") }
+    if t.reply is .None { more.push(", one_way: true") }
     c.table.push("            soapserver.Operation { name: $name, action: ${quoted(o.action)?}, versions: [$versions], request: solomonar.Message.element<${t.request}>()$more },\n")
     let on = "on_${snake(o.name)?}"
     let (parameter, argument) = if t.header is .Some(head) { ("_header: $head, ", "soapserver.read_header<$head>(header)?, ") } else { ("", "") }
-    c.arms.push("            $name => soapserver.write($on(${argument}soapserver.read<${t.request}>(body)?))?\n")
-    c.replies.push("\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\n${fault_notes(t)}priv fn $on(${parameter}_request: ${t.request}) -> Result<${t.reply}, soapserver.Refusal> { ${sample_call(t.reply)} }\n")
+    let asked = "$on(${argument}soapserver.read<${t.request}>(body)?)"
+    c.arms.push("            $name => soapserver.${if t.reply is .None { "done" } else { "write" }}($asked)?\n")
+    let (gives, answer) = match t.reply { .Some(reply) => (" -> Result<$reply, soapserver.Refusal>", " ${sample_call(reply)} "), .None => (" -> Result<(), soapserver.Refusal>", " .Ok(()) ") }
+    c.replies.push("\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\n${if t.reply is .None { "/// It has no reply.\n" } else { "" }}${fault_notes(t)}priv fn $on(${parameter}_request: ${t.request})$gives {$answer}\n")
     if !t.faults.is_empty() {
         c.declared.push("            $name => soapserver.write<${t.faults[0]}>(${sample_call(t.faults[0])})?\n")
         c.roots.push(t.faults[0].clone())
     }
     c.login = c.login || o.login
-    c.roots.push(t.reply.clone())
+    if t.reply is .Some(reply) { c.roots.push(reply.clone()) }
 }
 
 priv fn write_server(g: Gen, c: ServerCode, namespace_name: str) -> str {

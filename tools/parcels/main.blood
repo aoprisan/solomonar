@@ -5,6 +5,10 @@
 /// Usage: PORT [CERTIFICATE KEY]
 namespace parcels
 
+/// `Track`, SOAP 1.2.
+/// It has no reply.
+priv fn on_track(_request: Track) -> Result<(), soapserver.Refusal> { .Ok(()) }
+
 /// `SendParcel`, SOAP 1.2.
 /// Declared faults, for `solomonar.Fault.detail_as`: `ParcelRefused`.
 priv fn on_send_parcel(_request: SendParcel) -> Result<Parcel, soapserver.Refusal> { try Parcel.sample() }
@@ -15,12 +19,14 @@ pub struct Standin {}
 impl soapserver.Service for Standin {
     fn operations(_: Standin, _: str) -> Vec<soapserver.Operation> {
         [
+            soapserver.Operation { name: "Track", action: "urn:example:Track", versions: [.V12], request: solomonar.Message.element<Track>(), one_way: true },
             soapserver.Operation { name: "SendParcel", action: "urn:example:Send", versions: [.V12], request: solomonar.Message.element<SendParcel>() },
         ]
     }
 
     fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
         match operation {
+            "Track" => soapserver.done(on_track(soapserver.read<Track>(body)?))?
             "SendParcel" => soapserver.write(on_send_parcel(soapserver.read<SendParcel>(body)?))?
             _ => fail .Receiver { why: "no such operation" }
         }
@@ -79,6 +85,36 @@ priv fn Address.sample() -> Address {
     }
 }
 
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum BoxChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Box {
+    @solomonar.Xml(choice: true) pub choice: BoxChoice
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum TrackChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Track {
+    @solomonar.Xml(choice: true) pub choice: TrackChoice
+}
+
+impl solomonar.Message for Track {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Track" } }
+}
+
 @derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:addresses")
 pub struct Address {
@@ -133,19 +169,6 @@ pub struct SendParcel {
 
 impl solomonar.Message for SendParcel {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "SendParcel" } }
-}
-
-@derive(Eq, Show, solomonar.Choice)
-@solomonar.Choice(ns: "urn:example:parcels")
-pub enum BoxChoice {
-    @solomonar.Choice(name: "Box") Box { value: Box }
-    @solomonar.Choice(name: "Empty") Empty { value: bool }
-}
-
-@derive(Eq, Show, solomonar.Xml)
-@solomonar.Xml(ns: "urn:example:parcels")
-pub struct Box {
-    @solomonar.Xml(choice: true) pub choice: BoxChoice
 }
 
 @derive(Eq, Show, solomonar.Choice)

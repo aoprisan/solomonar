@@ -8,6 +8,7 @@
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
   wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- `send` and `send_with_header`, for operations without a reply. wsdl2blood writes them, and stand-ins answer with a 202.
 - `Fault.detail_as<T>()` reads an entry of a fault's detail, and wsdl2blood writes the types for declared faults.
   Stand-ins answer them with `soapserver.refuse`.
 - `wsdl2blood --list` shows which operations of a WSDL it can write, and why not the others. One that it cannot no longer

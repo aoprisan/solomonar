@@ -72,6 +72,23 @@ pub fn call_with_header<Head: Xml + Message, Req: Xml + Message, Res: Xml + Mess
     exchange<Head, Req, Res>(endpoint, action, header, request)?
 }
 
+/// Sends `request` to an operation that has no reply (one-way). That it does not fail means that the server took the
+/// message, not that it did what it says.
+pub fn send<Req: Xml + Message>(endpoint: Endpoint, action: str, request: Req) needs { http.Client, std.sys.Clock, std.sys.Random } fails { CallError } {
+    send_with_header<NoHeader, Req>(endpoint, action, NoHeader {}, request)?
+}
+
+/// `send` with a header block of the service's own; see `call_with_header`.
+pub fn send_with_header<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req)
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+    fails { CallError } {
+    let (reply, secrets) = post<Head, Req>(endpoint, action, header, request)?
+    if reply.status >= 200 && reply.status <= 299 && std.text.trim(std.text.from_utf8_lossy(reply.body)) == "" { return }
+    // Some send an envelope with nothing in it, and a fault can come all the same.
+    let items = read_items(endpoint, secrets, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+    if !items.is_empty() { fail .BadEnvelope { status: reply.status, error: .UnexpectedElement { path: "Envelope/Body", name: items[0].name.clone() } } }
+}
+
 /// Stands for no header: it has no name, and is not written.
 @derive(Copy)
 priv struct NoHeader {}
@@ -86,9 +103,17 @@ impl Message for NoHeader { fn element() -> Name { Name { uri: "", local: "" } }
 priv fn exchange<Head: Xml + Message, Req: Xml + Message, Res: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req) -> Res
     needs { http.Client, std.sys.Clock, std.sys.Random }
     fails { CallError } {
+    let (reply, secrets) = post<Head, Req>(endpoint, action, header, request)?
+    read_reply<Res>(endpoint, secrets, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+}
+
+/// What came back, and what must not be shown of it.
+priv fn post<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoint, action: str, header: Head, request: Req) -> (http.ClientResponse, Vec<str>)
+    needs { http.Client, std.sys.Clock, std.sys.Random }
+    fails { CallError } {
     let (post, secrets) = build_request(endpoint, action, header, request, take_stamp()?)?
     let reply = http.Client.execute(post) catch { e => fail transport_error(e) }
-    read_reply<Res>(endpoint, secrets, reply.status, reply.header("Content-Type") ?? "", reply.body)?
+    (reply, secrets)
 }
 
 /// The request, and what must not be shown of a reply.
@@ -133,9 +158,17 @@ priv fn build_request<Head: Xml + Message, Req: Xml + Message>(endpoint: Endpoin
     (post, secrets)
 }
 
-/// Makes a value or an error of what came back. The body is read before the status is judged, because
-/// faults come with an error status.
+/// Makes a value or an error of what came back.
 priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, secrets: [str], status: u16, content_type: str, body: [u8]) -> Res fails { CallError } {
+    let items = read_items(endpoint, secrets, status, content_type, body)?
+    if items.is_empty() { fail .BadEnvelope { status, error: .Missing { path: "Envelope/Body/${Message.element<Res>().local}" } } }
+    if items.len() > 1 { fail .BadEnvelope { status, error: .UnexpectedElement { path: "Envelope/Body", name: items[1].name.clone() } } }
+    decode<Res>(items[0]) catch { e => fail .Decode { status, error: e } }
+}
+
+/// What is in the Body of a reply that is in order. The body is read before the status is judged, because
+/// faults come with an error status.
+priv fn read_items(endpoint: Endpoint, secrets: [str], status: u16, content_type: str, body: [u8]) -> Vec<Fragment> fails { CallError } {
     if !starts_as_soap(content_type, body) {
         fail .NotSoap { status, content_type: excerpt(secrets, content_type), excerpt: excerpt(secrets, std.text.from_utf8_lossy(body)) }
     }
@@ -154,9 +187,7 @@ priv fn read_reply<Res: Xml + Message>(endpoint: Endpoint, secrets: [str], statu
     if endpoint.auth is .UsernameToken { .. } && only_timestamps(envelope.headers) { headers = [h.clone() for h in headers if !h.is_named(WSSE_NS, "Security")] }
     if !headers.is_empty() { fail .NotUnderstood { status, headers } }
     if status < 200 || status > 299 { fail .BadStatus { status } }
-    if items.is_empty() { fail .BadEnvelope { status, error: .Missing { path: "Envelope/Body/${Message.element<Res>().local}" } } }
-    if items.len() > 1 { fail .BadEnvelope { status, error: .UnexpectedElement { path: "Envelope/Body", name: items[1].name.clone() } } }
-    decode<Res>(items[0]) catch { e => fail .Decode { status, error: e } }
+    items
 }
 
 /// Whether to report trouble with `body` as broken SOAP rather than as something else. The first

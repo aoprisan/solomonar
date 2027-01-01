@@ -48,6 +48,8 @@ pub struct Operation {
     pub login: Login = .Open
     /// A header block of the service's own.
     pub header: Option<solomonar.Name> = .None
+    /// Whether a request gets only the status 202.
+    pub one_way: bool = false
 }
 
 /// The passwords are made up, and shown wherever they turn up.
@@ -92,6 +94,9 @@ pub fn write<T: solomonar.Xml + solomonar.Message>(move reply: Result<T, Refusal
     solomonar.encode<T>(x, mut w) catch { e => fail .Receiver { why: "the reply cannot be written: $e" } }
     std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w))
 }
+
+/// What stands for the reply of an operation that has none, or the refusal.
+pub fn done(move taken: Result<(), Refusal>) -> str fails { Refusal } { match move taken { .Ok(_) => "", .Err(why) => fail why } }
 
 /// A value from its text in XML, for replies written by hand.
 pub fn value<T: solomonar.Scalar>(text: str) -> T fails { Refusal } {
@@ -166,7 +171,7 @@ priv fn block(e: solomonar.Envelope, name: solomonar.Name) -> Option<solomonar.F
 
 /// The reply, spoiled as the last step of the path says.
 priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, body: str, now: std.time.Timestamp) -> Reply {
-    let ok = soap(v, 200, envelope(v, header_of(o.login is .Token { .. }, now), body))
+    let ok = if o.one_way { Reply { status: 202, content_type: "", body: [] } } else { soap(v, 200, envelope(v, header_of(o.login is .Token { .. }, now), body)) }
     match behaviour {
         "html" => Reply { status: 503, content_type: "text/html", body: std.bytes.of_str("<!DOCTYPE html><html><body>Down for repairs</body></html>") }
         "error-status" => Reply { status: 500, ..ok }

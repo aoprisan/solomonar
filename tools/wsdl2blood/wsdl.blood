@@ -234,7 +234,14 @@ priv fn read_bound(mut o: Operation, e: solomonar.Element, style: str) fails { R
 
 /// The names of an operation's types, now in `g`.
 /// `not_faults` says of declared faults why they have no type: that is no reason to refuse the operation.
-priv struct OperationTypes { priv request: str, priv reply: str, priv header: Option<str>, priv faults: Vec<str>, priv not_faults: Vec<str> }
+priv struct OperationTypes {
+    priv request: str
+    /// `.None` for a one-way operation.
+    priv reply: Option<str>
+    priv header: Option<str>
+    priv faults: Vec<str>
+    priv not_faults: Vec<str>
+}
 
 priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Operation) -> OperationTypes fails { Refused } {
     let at = "operation `${o.name}`"
@@ -243,7 +250,7 @@ priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Ope
         let e = open(f)?
         if e.attr("", "name") != .Some(o.name.clone()) { continue }
         let request = message_type(mut g, root, target, e, "input", at)?
-        let reply = message_type(mut g, root, target, e, "output", at)?
+        let reply: Option<str> = if children(e, "output").is_empty() { .None } else { .Some(message_type(mut g, root, target, e, "output", at)?) }
         let header: Option<str> = if o.header is .Some((name, part)) { .Some(header_type(mut g, root, target, name, part, at)?) } else { .None }
         let types = OperationTypes { request, reply, header, faults: [], not_faults: [] }
         for fault in children(e, "fault") {
@@ -278,12 +285,17 @@ priv fn write_call(o: Operation, t: OperationTypes) -> str fails { Refused } {
     }
     doc.push(fault_notes(t))
     let action = quoted(o.action)?
-    let (parameter, call) = if t.header is .Some(head) {
-        ("header: $head, ", "call_with_header<$head, ${t.request}, ${t.reply}>(endpoint, $action, header, request)")
-    } else {
-        ("", "call<${t.request}, ${t.reply}>(endpoint, $action, request)")
+    let (verb, types, gives) = match t.reply {
+        .Some(reply) => ("call", "${t.request}, $reply", " -> $reply")
+        .None => ("send", t.request.clone(), "")
     }
-    "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: ${t.request}) -> ${t.reply}\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
+    if t.reply is .None { doc.push("/// It has no reply: that it does not fail means only that the server took the message.\n") }
+    let (parameter, call) = if t.header is .Some(head) {
+        ("header: $head, ", "${verb}_with_header<$head, $types>(endpoint, $action, header, request)")
+    } else {
+        ("", "$verb<$types>(endpoint, $action, request)")
+    }
+    "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: ${t.request})$gives\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
 }
 
 priv fn named_child(root: solomonar.Element, target: str, kind: str, name: solomonar.Name, at: str) -> solomonar.Fragment fails { Refused } {
@@ -294,7 +306,7 @@ priv fn named_child(root: solomonar.Element, target: str, kind: str, name: solom
 /// The type of the one element in an operation's input or output message.
 priv fn message_type(mut g: Gen, root: solomonar.Element, target: str, operation: solomonar.Element, side: str, at: str) -> str fails { Refused } {
     let sides = children(operation, side)
-    if sides.len() != 1 { fail Refused { why: "$at: it has no $side, and one-way calls are not supported" } }
+    if sides.len() != 1 { fail Refused { why: "$at: it has ${sides.len()} of $side, not one" } }
     element_type(mut g, root, target, sides[0], side, at)?
 }
 

@@ -268,7 +268,7 @@ test "what is not understood is refused by name" {
             ("<soap:body use=\"literal\"/>", "<soap:body use=\"encoded\"/>", "use `encoded`"),
             ("<soap:body use=\"literal\"/>", "<soap:fault/><soap:body use=\"literal\"/>", "`fault` in its input"),
             ("part name=\"p\" element=\"m:Ping\"", "part name=\"p\" type=\"m:Ping\"", "names a type, not an element"),
-            ("<wsdl:output message=\"w:PingBoth\"/>", "", "operation `Ping`: it has no output"),
+            ("<wsdl:input message=\"w:PingBoth\"/>", "", "operation `Ping`: it has 0 of input, not one"),
             ("<s12:operation soapAction=\"urn:example:Read\"", "<s12:operation soapAction=\"other\"", "different actions"),
             ("<wsdl:portType", "<p:Policy xmlns:p=\"http://www.w3.org/ns/ws-policy\"/><wsdl:portType", "a policy or addressing rule (`Policy`"),
             ("<wsdl:portType", "<p:x xmlns:p=\"urn:p\" wsdl:required=\"true\"/><wsdl:portType", "requires an extension"),
