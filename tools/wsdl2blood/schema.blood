@@ -213,9 +213,15 @@ priv fn sample_of(ty: str) -> str {
     }
 }
 
+/// An empty element in `uri`, as a sample.
+priv fn a_fragment(uri: str) -> str fails { Refused } {
+    let xml = if uri == "" { "<any/>" } else { "<any xmlns=\"${std.text.replace(std.text.replace(uri, "&", "&amp;"), "\"", "&quot;")}\"/>" }
+    "solomonar.Fragment { name: solomonar.Name { uri: ${quoted(uri)?}, local: \"any\" }, xml: ${quoted(xml)?} }"
+}
+
 /// The type of what may be anything.
-priv fn anything() -> BloodType {
-    BloodType { name: "solomonar.Fragment", traits: .OnlyEq, unchecked: "what is in it, which may be anything", sample: "solomonar.Fragment { name: solomonar.Name { uri: \"\", local: \"any\" }, xml: \"<any/>\" }" }
+priv fn anything() -> BloodType fails { Refused } {
+    BloodType { name: "solomonar.Fragment", traits: .OnlyEq, unchecked: "what is in it, which may be anything", sample: a_fragment("")? }
 }
 
 /// Whether a complexType is nothing but one `xs:any` that may be missing, as .NET writes types of its own.
@@ -231,7 +237,7 @@ priv fn holds_anything(f: solomonar.Fragment, at: str) -> bool fails { Refused }
 /// The type called `name`, written out if it is the schema's own.
 priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
     if name.uri == XSD {
-        if name.local == "anyType" { return anything() }
+        if name.local == "anyType" { return anything()? }
         if text_sample(name.local) is .Some(text) { return BloodType { name: "str", traits: .OnlyEq, unchecked: "that it is an xs:${name.local}", sample: if text == "" { "" } else { quoted(text)? } } }
         let known = scalar(name.local) ?? { fail Refused { why: "$at: xs:${name.local} is not supported" } }
         return scalar_type(known)
@@ -239,7 +245,7 @@ priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails
     let key = "type ${name.uri} ${name.local}"
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
     let t = find(g, "complexType", name, at)?
-    if holds_anything(t.xml, at)? { return anything() }
+    if holds_anything(t.xml, at)? { return anything()? }
     match claim(mut g, key, pascal(name.local)?, at)? {
         .Err(done) => struct_type(done.name, done.traits)
         .Ok(fresh) => {
@@ -332,19 +338,27 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
     g.inside.push(name.clone())
     let all = elements_of(g, f, ns, at, "name final block", [])?
-    let (loose, strict) = ([p.role is .Loose for p in all].contains(true), [!(p.role is .Loose || p.role is .Attr) for p in all].contains(true))
+    let (loose, strict) = ([p.role is .Loose for p in all].contains(true), [!(p.role is .Loose || p.role is .Attr || p.role is .OtherAttrs) for p in all].contains(true))
     if loose && strict { fail Refused { why: "$at: `all` next to other elements is not supported" } }
     let choices: u64 = 0
+    let open_ended = false
     // Attributes last: where one shares its name with an element, it is the one to get another.
     for attrs in [false, true] {
         for p in all {
-            if (p.role is .Attr) != attrs { continue }
+            if (p.role is .Attr) != attrs || p.role is .OtherAttrs { continue }
+            if open_ended && p.role is .Rest { continue }
+            if open_ended && !attrs { fail Refused { why: "$at: an `any` before other elements is not supported" } }
             let (field, code, own) = match p.role {
                 .Child | .Loose => write_field(mut g, p, name, ns, mut sample)?
                 .Choice => {
                     choices += 1
                     write_choice(mut g, p, name, ns, choices, mut sample)?
                 }
+                .Rest => {
+                    open_ended = true
+                    write_rest([r.clone() for r in all if r.role is .Rest], taken, mut sample)?
+                }
+                .OtherAttrs => continue
                 .Attr => write_attribute(mut g, p, name, taken, mut sample)?
                 .Text => write_text(mut g, p, name, taken, mut sample)?
             }
@@ -357,6 +371,7 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     g.inside.truncate(g.inside.len() - 1)
     g.samples.push(sample)
     set_traits(mut g, name, traits)
+    if [p.role is .OtherAttrs for p in all].contains(true) { fields.push("    // It may have other attributes, which are not read.\n") }
     let body = if fields == "" { "{}" } else { "{\n$fields}" }
     g.out.push("\n@derive(${derived(traits)}Show, solomonar.Xml)\n@solomonar.Xml(ns: ${quoted(ns)?}${if loose { ", any_order: true" } else { "" }})\npub struct $name $body\n")
     traits
@@ -364,7 +379,8 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
 
 @derive(Copy)
 /// `Loose` is a `Child` that may come in any order with the others.
-priv enum Role { Child, Loose, Choice, Attr, Text }
+/// `Rest` is an `any` after other elements, `OtherAttrs` an `anyAttribute`.
+priv enum Role { Child, Loose, Choice, Rest, Attr, OtherAttrs, Text }
 
 /// What a `@derive` starts with.
 priv fn derived(traits: Traits) -> str { match traits { .CopyAndEq => "Copy, Eq, ", .OnlyEq => "Eq, ", .Neither => "" } }
@@ -407,7 +423,7 @@ priv fn elements_of(g: Gen, f: solomonar.Fragment, ns: str, at: str, known: str,
     for s in inside {
         match s.name.local {
             "sequence" | "all" | "group" | "choice" => add_elements(g, mut out, s, ns, at, 0)?
-            "attribute" | "attributeGroup" => add_attributes(g, mut out, s, at, 0)?
+            "attribute" | "attributeGroup" | "anyAttribute" => add_attributes(g, mut out, s, at, 0)?
             other => fail Refused { why: "$at: `$other` is not supported" }
         }
     }
@@ -445,6 +461,10 @@ priv fn add_elements(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, ns: str,
         }
         return
     }
+    if f.name.local == "any" {
+        out.push(Part { xml: f.clone(), ns: ns.clone(), of: at.clone(), role: .Rest })
+        return
+    }
     if f.name.local != "sequence" { fail Refused { why: "$at: `${f.name.local}` is not supported" } }
     let seq = open(f)?
     only(seq, "", at)?
@@ -457,9 +477,30 @@ priv fn add_elements(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, ns: str,
 priv fn add_attributes(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, at: str, depth: u64) fails { Refused } {
     match f.name.local {
         "attribute" => out.push(Part { xml: f.clone(), ns: "", of: at.clone(), role: .Attr })
+        "anyAttribute" => out.push(Part { xml: f.clone(), ns: "", of: at.clone(), role: .OtherAttrs })
         "attributeGroup" => for a in parts(open(group(g, f, at, depth)?.xml)?, at)? { add_attributes(g, mut out, a, at, depth + 1)? }
         other => fail Refused { why: "$at: `$other` is not supported" }
     }
+}
+
+/// The field for the `any`s after other elements.
+priv fn write_rest(anys: [Part], taken: [str], mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let limits: Vec<str> = []
+    let samples: Vec<str> = []
+    for p in anys {
+        let e = open(p.xml)?
+        only(e, "minOccurs maxOccurs namespace processContents", p.of)?
+        let (least, most, from) = (e.attr("", "minOccurs") ?? "1", e.attr("", "maxOccurs") ?? "1", e.attr("", "namespace") ?? "##any")
+        let limit = if least == "0" && most == "unbounded" { "" } else if least == "1" && most == "1" { "that there is exactly one" } else { "$least to $most times" }
+        if from != "##any" { limit = "${if limit == "" { "" } else { "$limit, " }}only from `$from`" }
+        if limit != "" { limits.push(limit) }
+        if least == "0" { continue }
+        let uri = if from.starts_with("##") || from.contains(" ") { "" } else { from }
+        samples.push(a_fragment(uri)?)
+    }
+    let field = free_field(taken, "others", "other_elements")
+    sample.code.push("        $field: [${std.text.join(samples, ", ")}],\n")
+    (field, "    /// Whatever else is in it.\n${not_checked(std.text.join(limits, "; "))}    @solomonar.Xml(rest: true) pub $field: Vec<solomonar.Fragment>\n", .OnlyEq)
 }
 
 /// The name of an attribute's or a text's field, which an element or attribute may have already.
@@ -584,6 +625,11 @@ priv fn typed(mut g: Gen, p: Part, owner: str) -> Typed fails { Refused } {
         // It stands for an element at the top of a schema, in the namespace of that one.
         only(here, "ref minOccurs maxOccurs", inside)?
         let name = resolve(f, r, inside)?
+        if name.is_named(XSD, "schema") {
+            // A schema as a value: what .NET sends before a `DataSet`.
+            let kind = anything()?
+            return Typed { here, name, at: "$inside/schema", ty: kind.name.clone(), traits: kind.traits, value: kind.sample.clone(), kind, again: false, nillable: false }
+        }
         let found = find(g, "element", name, inside)?
         f = found.xml.clone()
         inner = found.inner.clone()

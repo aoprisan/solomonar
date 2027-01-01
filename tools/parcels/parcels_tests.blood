@@ -67,7 +67,7 @@ test "and in a request" {
     let address = client.Address { street: "S", town: "T", country: .None, checked: .Some(true) }
     let request = client.SendParcel {
         address: [address], weight: client.Weight { value: decimal.Decimal.parse("2")?, unit: .Kg, value_attr: .None },
-        remark: .Some(.Nil), password: .Some(std.Redacted.new("hunter2")), lang: .Some("ro"), choice: .LockerId(12),
+        remark: .Some(.Nil), password: .Some(std.Redacted.new("hunter2")), lang: .Some("ro"), choice: .LockerId(12), others: [],
     }
     assert !"$request".contains("hunter2")
     let w = solomonar.Writer.new()
@@ -106,7 +106,7 @@ test "the written client and the written stand-in, over loopback" {
         let ended = scope {
             let server = fork { (try soapserver.serve(Standin {}, listener, .None, stop)).is_ok() }
             let weight = client.Weight { value: one, unit: .G, value_attr: .None }
-            let request = client.SendParcel { address: [], weight, remark: .None, password: .None, lang: .None, choice: .LockerId(1) }
+            let request = client.SendParcel { address: [], weight, remark: .None, password: .None, lang: .None, choice: .LockerId(1), others: [solomonar.Fragment { name: solomonar.Name { uri: "urn:x", local: "More" }, xml: "<x:More xmlns:x=\"urn:x\">1</x:More>" }] }
             assert (try client.send_parcel(at(port, "/ok"), request)) is .Ok(p) && p.id == 1
             assert (try client.send_parcel(at(port, "/fault"), request)) is .Err(.Fault { status: 500, fault }) && (try fault.detail_as<client.ParcelRefused>()) is .Ok(.Some(_))
             let track = client.Track { choice: .Empty(true) }

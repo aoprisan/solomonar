@@ -125,8 +125,15 @@ test "what cannot be derived faithfully does not compile" {
     assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a")])]) == "b: `a` is already the name of `a`"
     // The same name as an attribute, or in another namespace, is another name.
     assert derive_refusal([an_ns()], [a_str(), a_field("b", 0, [str_attr("name", "a"), as_attr()]), a_field("c", 0, [str_attr("name", "a"), str_attr("ns", "")])]) == "derived"
+    let others = std.meta.AttrArg { key: "rest", value: .Bool { value: true } }
+    assert derive_refusal([an_ns()], [a_str(), a_field("r", 1, [others.clone()]), a_field("b", 0, [as_attr()])]) == "derived"
+    assert derive_refusal([an_ns()], [a_field("r", 1, [others.clone()]), a_str()]) == "a: nothing can follow the elements that are left"
+    assert derive_refusal([an_ns()], [a_field("r", 0, [others.clone()])]).starts_with("r: the elements that are left are a `Vec")
+    for more in [as_attr(), str_attr("name", "x"), an_ns()] { assert derive_refusal([an_ns()], [a_field("r", 1, [others.clone(), more.clone()])]).starts_with("r: the elements that are left have names") }
+    assert derive_refusal([an_ns(), others.clone()], [a_str()]).contains("belong on a field")
     let loose = std.meta.AttrArg { key: "any_order", value: .Bool { value: true } }
     assert derive_refusal([an_ns(), loose.clone()], [a_str(), a_field("b", 0, [as_attr()])]) == "derived" && derive_refusal([an_ns()], [a_field("b", 0, [loose.clone()])]) == "b: `any_order` belongs on the struct"
+    assert derive_refusal([an_ns(), loose.clone()], [a_field("t", 1, [others])]).starts_with("t: elements in any order")
     for of in [as_text(), std.meta.AttrArg { key: "choice", value: .Bool { value: true } }] { assert derive_refusal([an_ns(), loose.clone()], [a_field("t", 0, [of.clone()])]).starts_with("t: elements in any order") }
     for bad in ["", "a b", "p:a", "1a"] { assert derive_refusal([an_ns()], [a_field("b", 0, [str_attr("name", bad)])]) == "b: `$bad` is not an XML name" }
     assert derive_refusal([an_ns()], [a_field("b", 1, [as_attr()])]) == "b: an attribute occurs once, so it cannot be a `Vec`"
@@ -455,4 +462,21 @@ test "what is wrong in any order" {
     assert around("<part i:nil=\"1\"/>") == .Err(.UnexpectedNil { path: "Around/part[1]" })
     assert around("<part><first>x</first></part>") is .Err(.BadValue { path, .. }) && path == "Around/part[1]/first"
     assert around("<part><first>1</first></part><part><second><b:x>1</b:x></second><first>1</first></part>") is .Err(.Missing { path, .. }) && path == "Around/part[2]/second/y"
+}
+
+@derive(Eq, Show, Xml)
+@Xml(ns: "urn:a")
+priv struct Extended { first: u8, @Xml(rest: true) others: Vec<Fragment>, @Xml(attr: true) id: Option<u8> }
+impl Message for Extended { fn element() -> Name { Name { uri: "urn:a", local: "Extended" } } }
+
+priv fn opened(inside: str) -> Result<Extended, DecodeError> { try decode<Extended>(Fragment { name: Extended.element(), xml: "<Extended xmlns=\"urn:a\" xmlns:b=\"urn:b\" xmlns:i=\"$XSI_NS\" id=\"3\"><first>1</first>$inside</Extended>" }) }
+
+test "what follows the known elements is kept" {
+    assert opened("")?.others.is_empty()
+    let x = opened("<b:x k=\"1\">t<b:y/></b:x> <first/><z xmlns=\"\" i:nil=\"true\"/>")?
+    assert x.id == .Some(3) && x.others.len() == 3 && x.others[0].name == Name { uri: "urn:b", local: "x" } && x.others[0].open()?.attr("", "k") == .Some("1")
+    assert x.others[1].name == Name { uri: "urn:a", local: "first" } && x.others[2].open()?.attr(XSI_NS, "nil") == .Some("true")
+    let again = decode<Extended>(sent(x)?)?
+    assert [f.name.clone() for f in again.others] == [f.name.clone() for f in x.others] && again.others[0].open()?.text == "t" && again.others[2].open()?.attr(XSI_NS, "nil") == .Some("true")
+    assert opened("text") == .Err(.UnexpectedText { path: "Extended" })
 }

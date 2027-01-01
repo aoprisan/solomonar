@@ -37,11 +37,13 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
   field's comment says which. What is in it is for you to read.
 - **An operation without a reply** (one-way) is a function without a result, made with `solomonar.send`. That it does not
   fail means only that the server took the message.
+- **An `xs:any` after other elements** is a `Vec<solomonar.Fragment>` called `others`, marked `rest: true`. So is the data
+  of a .NET `DataSet`, whose schema is a `Fragment` too. Attributes that an `anyAttribute` allows are not read.
 - **`xs:all`**, elements in any order, is a struct marked `any_order: true`.
 - **`xs:integer`** is an `i64`; a longer number in a reply is an error.
 
 Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, headers
-in replies, `any`, `anyAttribute`, attributes with a namespace by `form`, other restrictions of types, defaults
+in replies, an `any` before other elements, attributes with a namespace by `form`, other restrictions of types, defaults
 of elements, and any other WS-Policy or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
 - **Declared faults** become types, named above the function. `fault.detail_as<ParcelRefused>()` reads one. It is an

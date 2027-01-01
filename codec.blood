@@ -201,6 +201,27 @@ pub fn Cursor.scalar<T: Scalar>(mut c: Cursor) -> T fails { DecodeError } {
     T.from_xsd(text) ?? { fail .BadValue { path: path_of(c), expected: T.xsd_name() } }
 }
 
+/// Every element that is left, whatever it is, for an `xs:any` after the known ones. One that is nil is kept too.
+pub fn Cursor.rest(mut c: Cursor) -> Vec<Fragment> fails { DecodeError } {
+    let out: Vec<Fragment> = []
+    loop {
+        look_ahead(mut c)?
+        let label = if c.ahead is .Child { name, .. } { name.local.clone() } else { return out }
+        out.push(read_child<Anything>(mut c, label)?.fragment.clone())
+    }
+}
+
+/// A `Fragment` that may be nil, which its XML shows.
+priv struct Anything { priv fragment: Fragment }
+
+impl Xml for Anything {
+    fn write_xml(x: Anything, mut w: Writer) fails { EncodeError } { Xml.write_xml(x.fragment, mut w)? }
+    fn read_xml(mut c: Cursor) -> Anything fails { DecodeError } {
+        c.levels[c.levels.len() - 1].nil_handled = true
+        Anything { fragment: Xml.read_xml<Fragment>(mut c)? }
+    }
+}
+
 /// Puts the children of the element that the cursor is in into the order of `names`, each a namespace and a name. For
 /// an `xs:all`, whose elements may come in any order. To be called before anything in the element is read.
 pub fn Cursor.arrange(mut c: Cursor, names: [(str, str)]) fails { DecodeError } {
@@ -356,6 +377,11 @@ pub fn Writer.field<T: Xml>(mut w: Writer, uri: str, local: str, x: T) fails { E
 /// Nothing at all for `.None`.
 pub fn Writer.optional<T: Xml>(mut w: Writer, uri: str, local: str, x: Option<T>) fails { EncodeError } {
     if x is .Some(v) { w.field<T>(uri, local, v)? }
+}
+
+/// Each under its own name.
+pub fn Writer.rest(mut w: Writer, xs: [Fragment]) fails { EncodeError } {
+    for x in xs { w.field<Fragment>(x.name.uri, x.name.local, x)? }
 }
 
 pub fn Writer.list<T: Xml>(mut w: Writer, uri: str, local: str, xs: [T]) fails { EncodeError } {
