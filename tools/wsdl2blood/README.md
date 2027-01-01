@@ -10,8 +10,9 @@ blood run wsdl2blood.main -- service.wsdl my.namespace OneOperation Another
 With `--server` it writes the other end, a [stand-in](#stand-ins).
 
 It reads document/literal over SOAP 1.1 or 1.2, and of XML Schema: sequences of elements (optional,
-nillable, repeated, nested), types that extend others, the scalars solomonar has, enumerations, and other restrictions. A rule that
-the code cannot check, such as a pattern, becomes a `Not checked:` comment on the field.
+nillable, repeated, nested), references to elements and groups, attributes, types that extend others, the scalars
+solomonar has, enumerations, and other restrictions. A rule that the code cannot check, such as a pattern, becomes a
+`Not checked:` comment on the field.
 
 - **SOAP header:** an operation that takes one gets a `header` parameter.
 - **Policy:** exactly one is known, HTTPS with a user name, a password and a timestamp. The comment on each
@@ -23,10 +24,16 @@ the code cannot check, such as a pattern, becomes a `Not checked:` comment on th
   type in place of the one that the WSDL names (`xsi:type`), what it adds is an error.
 - **Anything at all:** an `xs:anyType`, or a type that is only an optional `xs:any`, such as .NET's time zones, is a
   `solomonar.Unread`. What is in it is dropped, and the field's comment says so.
+- **Attributes** are fields after the elements. One that has the name of an element gets `_attr` behind it. A default or
+  fixed value is in the field's comment; an attribute that is missing is `.None`, not its default.
+- **Text with attributes** (`<Weight unit="kg">7</Weight>`) is a struct with the text in `value`.
+- **Left as text:** `xs:time`, `xs:duration`, `xs:token`, `xs:anyURI`, `xs:hexBinary` and the like are a `str`, and the
+  field's comment says which. What is in it is for you to read.
 - **`xs:integer`** is an `i64`; a longer number in a reply is an error.
 
 Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, headers
-in replies, `choice`, `all`, `any`, attributes, other restrictions of types, defaults, one-way calls, and any other WS-Policy
+in replies, `choice`, `all`, `any`, `anyAttribute`, attributes with a namespace by `form`, other restrictions of types, defaults
+of elements, one-way calls, and any other WS-Policy
 or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
 - Declared faults are not turned into types. `Fault.detail` has their XML.

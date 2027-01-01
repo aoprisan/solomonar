@@ -22,6 +22,9 @@ test "the server's code is what is checked in" {
         let w = std.sys.Fs.read(path)?
         assert generate(w, read_schemas(path, w)?, "valves", [], .Server)? == std.sys.Fs.read_text("tools/valves/main.blood")?
         assert generate(w, read_schemas(path, w)?, "valves.client", [])? == std.sys.Fs.read_text("tools/valves/client_tests.blood")?
+        let w = std.sys.Fs.read("fixtures/synthetic/parcels.wsdl")?
+        assert generate(w, [], "parcels", [], .Server)? == std.sys.Fs.read_text("tools/parcels/main.blood")?
+        assert generate(w, [], "parcels.client", [])? == std.sys.Fs.read_text("tools/parcels/client_tests.blood")?
     }
 }
 
@@ -187,6 +190,20 @@ test "types of one name in two namespaces keep their inner types apart" {
     }
 }
 
+test "what a schema refers to keeps the namespace of its own schema" {
+    provide { std.sys.SystemFs } {
+        let item = "<xs:complexType><xs:sequence><xs:element name=\"x\" type=\"xs:int\"/></xs:sequence></xs:complexType>"
+        let schema = "<xs:schema xmlns:xs=\"$XSD\" xmlns:t=\"urn:z\" targetNamespace=\"urn:z\" elementFormDefault=\"qualified\"><xs:group name=\"G\"><xs:sequence><xs:element name=\"g\" type=\"xs:int\"/></xs:sequence></xs:group><xs:element name=\"Item\">$item</xs:element></xs:schema>"
+        let other = std.text.replace(std.text.replace(schema, "urn:z", "urn:y"), " elementFormDefault=\"qualified\"", "")
+        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:sequence xmlns:z=\"urn:z\" xmlns:y=\"urn:y\"><xs:group ref=\"z:G\"/><xs:element name=\"a\"><xs:complexType><xs:sequence><xs:element ref=\"z:Item\" minOccurs=\"0\"/></xs:sequence></xs:complexType></xs:element><xs:element ref=\"y:Item\"/></xs:sequence></xs:complexType>")
+        let got = generate(std.bytes.of_str(w), [std.bytes.of_str(schema), std.bytes.of_str(other)], "a", ["Ping"])?
+        assert got.contains("@solomonar.Xml(name: \"g\", ns: \"urn:z\") pub g: i32")
+        // Two elements of one name are two types, one with its child in no namespace.
+        assert got.contains("@solomonar.Xml(ns: \"urn:z\")\npub struct Item {") && got.contains("@solomonar.Xml(ns: \"\")\npub struct ItemType {")
+        assert got.contains("@solomonar.Xml(name: \"Item\", ns: \"urn:z\") pub item: Option<Item>") && got.contains("@solomonar.Xml(name: \"Item\", ns: \"urn:y\") pub item: ItemType")
+    }
+}
+
 test "what may be anything is marked as not read" {
     provide { std.sys.SystemFs } {
         let zone = "<xs:complexType name=\"Zone\"><xs:sequence><xs:any minOccurs=\"0\" maxOccurs=\"unbounded\" namespace=\"##local\" processContents=\"skip\"/></xs:sequence><xs:attribute ref=\"m:Kind\"/></xs:complexType>"
@@ -209,25 +226,31 @@ test "what is not understood is refused by name" {
         for (from, to, why) in [
             (DAY, "name=\"Day\" type=\"xs:date\" default=\"2026-01-01\"", "Reading/Peak/Day: `default=\"2026-01-01\"` is not supported"),
             (DAY, "name=\"Day\" type=\"xs:date\" form=\"unqualified\"", "`form="),
-            (DAY, "ref=\"m:Ping\"", "Reading/Peak: an element without a name of its own (`ref`)"),
-            (DAY, "name=\"Day\" type=\"xs:duration\"", "Reading/Peak/Day: xs:duration is not supported"),
+            (DAY, "ref=\"m:Gone\"", "Reading/Peak: element `Gone`"),
+            (DAY, "ref=\"m:Ping\" nillable=\"true\"", "Reading/Peak: `nillable=\"true\"` is not supported"),
+            (DAY, "minOccurs=\"0\"", "Reading/Peak: an element without a name"),
+            (DAY, "name=\"Day\" type=\"xs:QName\"", "Reading/Peak/Day: xs:QName is not supported"),
             (DAY, "name=\"Day\"", "Reading/Peak/Day: no type is given"),
             (DAY, "name=\"Day\" type=\"q:date\"", "the prefix of `q:date` is not declared"),
             (DAY, "name=\"Day\" type=\"c:Gone\"", "complexType `Gone` of `urn:example:common` is not in this file, nor in a local one"),
-            (DAY, "name=\"value\" type=\"xs:date\"", "Reading/Peak: two elements would be called `value`"),
+            (DAY, "name=\"value\" type=\"xs:date\"", "Reading/Peak: two of its parts would be called `value`"),
             (DAY, "name=\"D\u{103}y\" type=\"xs:date\"", "outside ASCII"),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"0\"", "maxOccurs=\"0\""),
             (DAY, "name=\"Day\" type=\"xs:date\" maxOccurs=\"many\"", "maxOccurs=\"many\" is not a number"),
             ("<xs:complexType/>", "<xs:complexType><xs:all/></xs:complexType>", "Ping: `all` is not supported"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>", "Ping: `any`"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence maxOccurs=\"2\"/></xs:complexType>", "`maxOccurs=\"2\"`"),
-            ("<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\"/></xs:complexType>", "Ping: `attribute`"),
             ("<xs:complexType/>", extends("m:Gone", ""), "Ping: complexType `Gone`"),
-            ("<xs:complexType/>", extends("m:Reading", "<xs:attribute name=\"a\"/>"), "Ping: `attribute`"),
-            ("<xs:complexType/>", extends("m:Reading", "<xs:sequence><xs:element name=\"peak\" type=\"xs:int\"/></xs:sequence>"), "Ping: two elements would be called `peak`"),
+            ("<xs:complexType/>", extends("m:Reading", "<xs:sequence><xs:element name=\"peak\" type=\"xs:int\"/></xs:sequence>"), "Ping: two of its parts would be called `peak`"),
             ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "extension", "restriction"), "Ping: only an extension is supported"),
             ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "<xs:complexContent>", "<xs:complexContent mixed=\"true\">"), "`mixed=\"true\"`"),
-            ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "complexContent", "simpleContent"), "Ping: `simpleContent`"),
+            ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "complexContent", "simpleContent"), "`m:Reading` is not only text"),
+            ("<xs:complexType/>", "<xs:complexType><xs:simpleContent><xs:restriction base=\"xs:int\"/></xs:simpleContent></xs:complexType>", "only an extension is supported in `simpleContent`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:anyAttribute/></xs:complexType>", "Ping: `anyAttribute`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:group/></xs:complexType>", "a `group` without a name"),
+            ("<xs:complexType/>", "<xs:complexType><xs:group ref=\"m:Gone\"/></xs:complexType>", "Ping: group `Gone`"),
+            ("<xs:complexType/>", "<xs:complexType><xs:attributeGroup ref=\"m:Gone\"/></xs:complexType>", "Ping: attributeGroup `Gone`"),
+            ("<xs:element name=\"Ping\"><xs:complexType/>", "<xs:group name=\"G\"><xs:sequence><xs:group ref=\"m:G\"/></xs:sequence></xs:group><xs:element name=\"Ping\"><xs:complexType><xs:group ref=\"m:G\"/></xs:complexType>", "a `group` inside itself"),
             ("<xs:complexType/>", "<xs:complexType abstract=\"true\"/>", "`abstract=\"true\"`"),
             ("<xs:element name=\"Ping\"><xs:complexType/>", "<xs:complexType name=\"A\">${extends("m:B", "")[16..]}<xs:complexType name=\"B\">${extends("m:A", "")[16..]}<xs:element name=\"Ping\">${extends("m:A", "")}", "`A` extends itself"),
             ("<xs:complexType/>", "<xs:complexType mixed=\"true\"/>", "`mixed=\"true\"`"),
@@ -249,6 +272,45 @@ test "what is not understood is refused by name" {
         }
         assert (try generate(std.bytes.of_str(w), [], "a", ["Gone"])) == .Err(Refused { why: "no operation `Gone`" })
         for bad in ["", "a..b", "A", "a b", "type", "a\nb"] { assert (try generate(std.bytes.of_str(w), [], bad, [])) is .Err(_) }
+    }
+}
+
+/// What is said about an attribute of `Ping`, with these attributes and content of its own.
+priv fn attribute(attrs: str, inside: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    refusal(meters()?, "<xs:complexType/>", "<xs:complexType><xs:attribute $attrs>$inside</xs:attribute></xs:complexType>")
+}
+
+test "attributes" {
+    provide { std.sys.SystemFs } {
+        for (attrs, inside, why) in [
+            ("", "", "Ping: an attribute without a name"), ("name=\"a\" use=\"prohibited\"", "", "Ping/@a: `use=\"prohibited\"`"),
+            ("name=\"a\" form=\"qualified\"", "", "Ping/@a: an attribute that is `qualified`"), ("ref=\"m:Gone\"", "", "Ping: attribute `Gone`"),
+            ("name=\"a\" type=\"m:Reading\"", "", "Ping/@a: simpleType `Reading`"), ("name=\"a\" type=\"xs:int\"", "<xs:simpleType/>", "`simpleType` is not supported"),
+            ("name=\"a\"", "<xs:complexType/>", "`complexType` is not supported"), ("name=\"a\" type=\"xs:anyType\"", "", "Ping/@a: xs:anyType holds more than text"),
+        ] {
+            let said = attribute(attrs, inside)?
+            if !said.contains(why) { std.test.assert_eq_str(attrs, said, why) }
+        }
+        let wanted = std.text.replace(meters()?, "targetNamespace=\"urn:example:meters\"", "targetNamespace=\"urn:example:meters\" attributeFormDefault=\"qualified\"")
+        assert refusal(wanted, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\"/></xs:complexType>").contains("an attribute that is `qualified`")
+        assert refusal(wanted, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\" form=\"unqualified\"/></xs:complexType>") == "no refusal"
+        // Of its value, only what a comment can hold.
+        let w = std.text.replace(meters()?, "<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\" type=\"xs:int\" default=\"1&#10;}\"/></xs:complexType>")
+        assert generate(std.bytes.of_str(w), [], "a", ["Ping"])?.contains("    /// Left out, it means `1 }`.\n")
+    }
+}
+
+/// A type of text with an attribute `kind` that can only be `v`.
+priv fn of_kind(v: str) -> str {
+    "<xs:complexType><xs:simpleContent><xs:extension base=\"xs:string\"><xs:attribute name=\"kind\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:enumeration value=\"$v\"/></xs:restriction></xs:simpleType></xs:attribute></xs:extension></xs:simpleContent></xs:complexType>"
+}
+
+test "attributes of one name, secrets, and a reference with a value of its own" {
+    provide { std.sys.SystemFs } {
+        let got = sample("<xs:element name=\"Password\">${of_kind("one")}</xs:element><xs:element name=\"b\">${of_kind("two")}</xs:element><xs:element name=\"c\"><xs:complexType><xs:attribute ref=\"m:level\" default=\"5\"/></xs:complexType></xs:element>", "<xs:attribute name=\"level\" type=\"xs:int\" default=\"4\"/>")?
+        assert got.contains("text: true) pub value: std.Redacted<str>\n") && got.contains("value: std.Redacted.new(\"text\"),") && got.contains("text: true) pub value: str\n")
+        assert got.contains("pub kind: Option<PingPasswordKind>") && got.contains("pub kind: Option<PingBKind>") && got.contains("(text: \"two\") Two")
+        assert got.contains("it means `5`")
     }
 }
 

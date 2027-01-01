@@ -289,6 +289,19 @@ libxml2 checked each reply against the schema of its file.
 real files only one is left that `wsdl2blood` does not read. It is rpc/encoded, which is out of scope. Of 15 deliberate
 mistakes the tests missed 2: one showed a missing test, the other a line that did nothing. Not checked: a real reply with such a type.
 
+## Choices made for attributes and references
+
+- **An element's own text is a field** marked `text: true`, next to which only attributes may stand. An optional one is
+  refused, because an empty text and none look the same.
+- **A default is not filled in.** A caller sees that the attribute was missing, and the comment says what that means.
+- **Types left as text say so.** A wrong `xs:time` is passed on; guessing at a type for it seemed worse.
+- **A leak found on the way:** a `std.Redacted` in an attribute was sent, but not hidden when a server's error page repeated
+  it. Now what is hidden is decided where the text is made, for elements and attributes alike. A `Scalar` says with
+  `is_secret` whether that goes for it.
+
+**How it was checked:** `fixtures/synthetic/parcels.wsdl` is made up. Its code is checked in, and a request and a reply of
+its stand-in were valid by libxml2. The code for WSDLs read before is the same to the byte. Not checked: a real service with such types.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one
