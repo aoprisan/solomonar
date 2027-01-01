@@ -1,7 +1,7 @@
 /// `solomonar.server`: a SOAP 1.1 and 1.2 server. The caller provides the operations and the host.
 Package {
     name: "solomonar.server"
-    version: "0.3.0"
+    version: "0.4.0"
     // As in solomonar itself, a ceiling for dependencies too.
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     test_caps: [.Env]

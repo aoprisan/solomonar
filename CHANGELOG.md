@@ -1,6 +1,8 @@
 # Changes
 
-## Unreleased
+## 0.4.0
+
+Adds a SOAP server, `solomonar.server`. The client is the same.
 
 - Developed and tested with Blood 0.0.30, where it was 0.0.28.
 - [solomonar.server](server/README.md), a new package: a SOAP server whose operations can use files, the network or a
