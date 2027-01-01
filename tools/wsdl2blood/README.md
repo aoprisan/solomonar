@@ -5,7 +5,10 @@ Writes the types and calls of a WSDL 1.1 file, ready to compile with solomonar:
 ```sh
 blood run wsdl2blood.main -- service.wsdl my.namespace > codec.blood
 blood run wsdl2blood.main -- service.wsdl my.namespace OneOperation Another
+blood run wsdl2blood.main -- --list service.wsdl
 ```
+
+`--list` shows the operations, and for each that cannot be written why not. Name the others to get those.
 
 With `--server` it writes the other end, a [stand-in](#stand-ins).
 

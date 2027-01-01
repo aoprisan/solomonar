@@ -8,6 +8,8 @@
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
   wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- `wsdl2blood --list` shows which operations of a WSDL it can write, and why not the others. One that it cannot no longer
+  stands in the way of those that are named.
 - wsdl2blood reads attributes, text with attributes, references to elements, groups, and more of the types that are
   text, such as `xs:time`.
 

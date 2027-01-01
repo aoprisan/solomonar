@@ -337,6 +337,37 @@ test "the sample of a choice ends if it can" {
     }
 }
 
+test "bindings that disagree on a login or a header are refused" {
+    provide { std.sys.SystemFs } {
+        let v = std.sys.Fs.read_text("fixtures/synthetic/valves.wsdl")?
+        let same = std.text.replace(std.text.replace(v, "name=\"Old\" type=\"v:OldValves\"", "name=\"Old\" type=\"v:Valves\""), "<wsdl:operation name=\"OldSetValve\">\n", "<wsdl:operation name=\"SetValve\">\n")
+        let one_login = std.text.replace(same, "<soap:header message=\"v:SetHead\" part=\"who\" use=\"literal\"/>", "")
+        let one_header = std.text.replace(same, "<wsp:PolicyReference URI=\"#Login\"/>", "")
+        assert one_login != same && one_header != same
+        for bad in [one_login, one_header] {
+            assert (try generate(std.bytes.of_str(bad), [], "a", [])) is .Err(e) && e.why.contains("different headers or policies")
+        }
+    }
+}
+
+test "the operations and why not" {
+    provide { std.sys.SystemFs } {
+        let w = meters()?
+        assert run(["--list", "fixtures/synthetic/meters.wsdl"])? == "ReadMeter: yes, SOAP 1.1 and 1.2\nPing: yes, SOAP 1.1\n2 of 2 operations can be written.\n"
+        assert run(["--list", "fixtures/synthetic/valves.wsdl"])? == "SetValve: yes, SOAP 1.1, with a login\nOldSetValve: yes, SOAP 1.1, with a header\n2 of 2 operations can be written.\n"
+        // An operation in rpc style is no reason to refuse the others.
+        let rpc = std.text.replace(w, "soapAction=\"urn:example:Read\" style=\"document\"", "soapAction=\"urn:example:Read\" style=\"rpc\"")
+        assert rpc != w && list(std.bytes.of_str(rpc), [])? == "ReadMeter: no, style `rpc` is not supported, only document/literal\nPing: yes, SOAP 1.1\n1 of 2 operations can be written.\n"
+        assert generate(std.bytes.of_str(rpc), [], "a", ["Ping"])? == generate(std.bytes.of_str(w), [], "a", ["Ping"])?
+        assert (try generate(std.bytes.of_str(rpc), [], "a", ["ReadMeter"])) is .Err(_) && (try generate(std.bytes.of_str(rpc), [], "a", [])) is .Err(_)
+        assert list(std.bytes.of_str(std.text.replace(w, DAY, "name=\"Day\" type=\"xs:QName\"")), [])?.starts_with("ReadMeter: no, Reading/Peak/Day: xs:QName is not supported\n")
+        // Each can be written, but both would be `ping`.
+        assert list(std.bytes.of_str(std.text.replace(w, "operation name=\"ReadMeter\"", "operation name=\"ping\"")), [])?.ends_with("2 of 2 operations can be written.\nNot all of these at once: two operations would be called `ping`\n")
+        assert list(std.bytes.of_str(std.text.replace(w, "\"Ping\"", "\"Pi&#10;ng\"")), [])?.contains("\nPi ng: no, ")
+        assert (try list(std.bytes.of_str("<a/>"), [])) is .Err(_) && (try run(["--list"])) is .Err(u) && u.why.starts_with("usage")
+    }
+}
+
 test "one operation can be asked for" {
     provide { std.sys.SystemFs } {
         let only_ping = generate(std.bytes.of_str(meters()?), [], "a.b", ["Ping"])?

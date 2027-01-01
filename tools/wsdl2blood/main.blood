@@ -1,11 +1,19 @@
-/// Usage: wsdl2blood [--server] FILE NAMESPACE [OPERATION...]
+/// Usage: wsdl2blood [--server] FILE NAMESPACE [OPERATION...], or wsdl2blood --list FILE
 namespace wsdl2blood
 
 priv fn run(args: [str]) -> str needs { std.sys.Fs } fails { Refused } {
+    if args.len() == 2 && args[0] == "--list" {
+        let wsdl = read_file(args[1])?
+        return list(wsdl, read_schemas(args[1], wsdl)?)?
+    }
     let (side, rest) = if args.len() > 0 && args[0] == "--server" { (Side.Server, args[1..]) } else { (Side.Client, args) }
-    if rest.len() < 2 { fail Refused { why: "usage: wsdl2blood [--server] FILE NAMESPACE [OPERATION...]" } }
-    let wsdl = std.sys.Fs.read(rest[0]) catch { std.sys.IoError { kind, .. } => fail Refused { why: "${rest[0]}: ${kind.message()}" } }
+    if rest.len() < 2 { fail Refused { why: "usage: wsdl2blood [--server] FILE NAMESPACE [OPERATION...]\n       wsdl2blood --list FILE" } }
+    let wsdl = read_file(rest[0])?
     generate(wsdl, read_schemas(rest[0], wsdl)?, rest[1], rest[2..], side)?
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" } }
 }
 
 /// The schema files that the one at `path` imports, and those that they do, each once.
@@ -21,7 +29,7 @@ priv fn read_schemas(path: str, xml: [u8]) -> Vec<Vec<u8>> needs { std.sys.Fs } 
         let real = std.sys.Fs.resolve(at) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$at: ${kind.message()}" } }
         if seen.contains(real) { continue }
         seen.push(real)
-        let file = std.sys.Fs.read(at) catch { std.sys.IoError { kind, .. } => fail Refused { why: "$at: ${kind.message()}" } }
+        let file = read_file(at)?
         for more in beside(at, local_imports(file)?) { waiting.push(more.clone()) }
         files.push(file)
     }
