@@ -1,0 +1,77 @@
+/// Written by wsdl2blood. Change the WSDL and run it again: what is yours goes in a file of its own, as a layer of `Handlers`.
+namespace valves.soap
+
+/// What the service does. For a fault, fail with `solomonar.server.refuse` or `refuse_with`.
+pub shareable service Handlers {
+    /// `SetValve`, SOAP 1.1.
+    /// The WSDL asks for HTTPS and a login: `call.user` is who it is.
+    fn set_valve(call: solomonar.server.Call, request: SetValve) -> ValveState fails { solomonar.server.Refusal }
+    /// `OldSetValve`, SOAP 1.1.
+    fn old_set_valve(call: solomonar.server.Call, header: CallerType, request: SetValve) -> ValveState fails { solomonar.server.Refusal }
+}
+
+/// Has `solomonar.server` call the `Handlers`. `login` is for the operations for which the WSDL
+/// asks none: `.Open` lets everybody use them.
+pub layer Offered(login: solomonar.server.Login): solomonar.server.Operations needs { Handlers } {
+    fn offered() -> Vec<solomonar.server.Operation> {
+        [
+            solomonar.server.Operation { name: "SetValve", request: solomonar.Message.element<SetValve>(), action: "urn:example:Set", versions: [.V11], login: .Token { kind: .Text } },
+            solomonar.server.Operation { name: "OldSetValve", request: solomonar.Message.element<SetValve>(), action: "urn:example:Set", versions: [.V11], login: login, headers: [solomonar.Message.element<CallerType>()] },
+        ]
+    }
+
+    fn perform(call: solomonar.server.Call) -> solomonar.server.Done fails { solomonar.server.Refusal } {
+        match call.operation {
+            "SetValve" => call.reply<ValveState>(Handlers.set_valve(call, call.read<SetValve>()?)?)?
+            "OldSetValve" => call.reply<ValveState>(Handlers.old_set_valve(call, call.header<CallerType>()?, call.read<SetValve>()?)?)?
+            _ => fail solomonar.server.refuse(.Receiver, "no such operation")
+        }
+    }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct Caller {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct SetValve {
+    @solomonar.Xml(name: "Opening") pub opening: f64
+    @solomonar.Xml(name: "Speed") pub speed: Option<f32>
+    @solomonar.Xml(name: "Serial") pub serial: i64
+    @solomonar.Xml(name: "OnBehalfOf") pub on_behalf_of: Option<Caller>
+}
+
+impl solomonar.Message for SetValve {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "SetValve" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct ValveState {
+    @solomonar.Xml(name: "At", ns: "urn:example:valves") pub at: Option<solomonar.DateTime>
+    @solomonar.Xml(name: "opening") pub opening: solomonar.Nillable<f64>
+    @solomonar.Xml(name: "flow") pub flow: Vec<f32>
+}
+
+impl solomonar.Message for ValveState {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "ValveState" } }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:valves")
+pub struct CallerType {
+    @solomonar.Xml(name: "UserName") pub user_name: str
+    @solomonar.Xml(name: "PassWord") pub pass_word: std.Redacted<str>
+    @solomonar.Xml(name: "Pwd") pub pwd: Option<solomonar.Nillable<std.Redacted<str>>>
+    @solomonar.Xml(name: "ResetPassword") pub reset_password: bool
+}
+
+impl solomonar.Message for CallerType {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:valves", local: "Caller" } }
+}

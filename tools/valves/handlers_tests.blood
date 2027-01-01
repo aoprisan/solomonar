@@ -1,0 +1,41 @@
+/// What wsdl2blood writes with `--handlers`: here one operation has its login in the policy, and the other in a header.
+namespace valves
+
+priv layer Turned: soap.Handlers {
+    fn set_valve(call: solomonar.server.Call, _request: soap.SetValve) -> soap.ValveState fails { solomonar.server.Refusal } { state(call.user is .Some(u) && u == "user")? }
+    fn old_set_valve(call: solomonar.server.Call, header: soap.CallerType, _request: soap.SetValve) -> soap.ValveState fails { solomonar.server.Refusal } {
+        state(call.user is .None && header.user_name == "a")?
+    }
+}
+
+priv fn state(known: bool) -> soap.ValveState fails { solomonar.server.Refusal } {
+    if !known { fail solomonar.server.refuse(.Sender, "who is this?") }
+    soap.ValveState { at: .None, opening: .Value(0.5), flow: [] }
+}
+
+priv layer OneUser: solomonar.server.Logins {
+    fn check(attempt: solomonar.server.Attempt) -> bool fails { solomonar.server.Unavailable } { attempt.user == "user" && attempt.matches(std.Redacted.new("password")) }
+}
+
+test "the written client and the written handlers" {
+    provide { Real, http.Client.Reactor(CLIENT), Turned, soap.Offered(.Open), OneUser } {
+        let (server, handle) = solomonar.server.bind(solomonar.server.Settings { port: 0, path: "/valves" })?
+        defer handle.release()
+        let url = "http://localhost:${handle.port()}/valves"
+        let asked = scope {
+            let asking = fork {
+                defer handle.shutdown()
+                assert (try client.set_valve(at(url), turn())) is .Ok(_)
+                assert (try client.set_valve(at(url, "x"), turn())) is .Err(.Fault { fault, .. }) && fault.message() == "wrong user name or password"
+                assert (try client.set_valve(at(url, "password", .Digest), turn())) is .Err(.Fault { .. })
+                let open = solomonar.Endpoint { auth: .Anonymous, ..at(url) }
+                assert (try client.set_valve(open, turn())) is .Err(.Fault { .. })
+                assert (try client.old_set_valve(open, caller(), turn())) is .Ok(_)
+                assert (try client.old_set_valve(open, client.CallerType { user_name: "b", ..caller() }, turn())) is .Err(.Fault { fault, .. }) && fault.message() == "who is this?"
+            }
+            solomonar.server.Server.run(move server) catch { _ => assert false }
+            std.tasks.Task.join(move asking)
+        }
+        assert asked is .Ok(_)
+    }
+}

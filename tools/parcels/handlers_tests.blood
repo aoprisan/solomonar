@@ -1,0 +1,48 @@
+/// What wsdl2blood writes with `--handlers`, with functions written by hand behind it, called by the client it writes.
+namespace parcels
+
+priv layer Counter: soap.Handlers {
+    fn count(_call: solomonar.server.Call, headers: soap.CountHeaders, _request: soap.Count) -> soap.CountAnswer fails { solomonar.server.Refusal } {
+        let session: Option<soap.Session> = if headers.session.key == "k" { .Some(soap.Session { key: "next", until: .None }) } else { .None }
+        soap.CountAnswer { reply: soap.Counted { total: 7, stop: [] }, session }
+    }
+    fn track(_call: solomonar.server.Call, request: soap.Track) fails { solomonar.server.Refusal } {
+        if request.choice is .Empty(false) { fail solomonar.server.refuse(.Sender, "nothing to track") }
+    }
+    fn send_parcel(call: solomonar.server.Call, request: soap.SendParcel) -> soap.Parcel fails { solomonar.server.Refusal } {
+        fail solomonar.server.refuse_with(.Sender, "too heavy", soap.ParcelRefused { reason: "${request.weight.value} for ${call.user ?? "nobody"}", allowed: .None })
+    }
+}
+
+priv layer Lena: solomonar.server.Logins {
+    fn check(attempt: solomonar.server.Attempt) -> bool fails { solomonar.server.Unavailable } { attempt.user == "lena" && attempt.matches(std.Redacted.new("made-up")) }
+}
+
+test "the written client and the written handlers, over loopback" {
+    provide { Real, http.Client.Reactor(http.ClientReactorConfig { allow_private_ips: true, allow_http: true }), Counter, soap.Offered(.Basic), Lena } {
+        let ninety_nine = decimal.Decimal.parse("99")?
+        let (server, handle) = solomonar.server.bind(solomonar.server.Settings { port: 0, path: "/parcels" })?
+        defer handle.release()
+        let port = handle.port()
+        let e = solomonar.Endpoint { auth: .Basic { user: "lena", password: std.Redacted.new("made-up") }, ..at(port, "/parcels") }
+        let asked = scope {
+            let asking = fork {
+                defer handle.shutdown()
+                let headers = client.CountHeaders { session: client.Session { key: "k", until: .None }, origin: client.Origin { country: "RO" } }
+                assert (try client.count(e, headers, client.Count { at: .None })) is .Ok(a) && a.value.total == 7 && (try a.headers.find_as<client.Session>()) is .Ok(.Some(s)) && s.key == "next"
+                let other = client.CountHeaders { session: client.Session { key: "x", until: .None }, origin: client.Origin { country: "RO" } }
+                assert (try client.count(e, other, client.Count { at: .None })) is .Ok(a) && (try a.headers.find_as<client.Session>()) is .Ok(.None)
+                assert (try client.track(e, client.Track { choice: .Empty(true) })) is .Ok(_)
+                assert (try client.track(e, client.Track { choice: .Empty(false) })) is .Err(.Fault { fault, .. }) && fault.message() == "nothing to track"
+                let weight = client.Weight { value: ninety_nine, unit: .Kg, value_attr: .None }
+                let parcel = client.SendParcel { address: [], weight, remark: .None, password: .None, lang: .None, choice: .LockerId(1), others: [] }
+                assert (try client.send_parcel(e, parcel)) is .Err(.Fault { status: 400, fault }) && (try fault.detail_as<client.ParcelRefused>()) is .Ok(.Some(r)) && r.reason == "99 for lena"
+                // The WSDL asks for no login, and the layer does.
+                assert (try client.track(at(port, "/parcels"), client.Track { choice: .Empty(true) })) is .Err(.NotSoap { status: 401, .. })
+            }
+            solomonar.server.Server.run(move server) catch { _ => assert false }
+            std.tasks.Task.join(move asking)
+        }
+        assert asked is .Ok(_)
+    }
+}

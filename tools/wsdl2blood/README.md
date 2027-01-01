@@ -10,7 +10,8 @@ blood run wsdl2blood.main -- --list service.wsdl
 
 `--list` shows the operations, and for each that cannot be written why not. Name the others to get those.
 
-With `--server` it writes the other end, a [stand-in](#stand-ins).
+The other end comes in two kinds: with `--handlers` the code for [a service of your own](#a-service-of-your-own), and with
+`--server` a [stand-in](#stand-ins) to test against.
 
 It reads document/literal over SOAP 1.1 or 1.2, and of XML Schema: sequences of elements (optional,
 nillable, repeated, nested), choices, references to elements and groups, attributes, types that extend others, the scalars
@@ -56,6 +57,85 @@ Anything else stops it, with the place and the reason, and no code is written: r
   `Option`, as a server can always give another fault. A fault that cannot be written does not stand in the way of its
   operation; the comment says why.
 - A server may not keep to its own schema. Loosen the type by hand when a reply shows it.
+
+## A service of your own
+
+```bash
+blood run wsdl2blood.main -- --handlers service.wsdl my.namespace > service.blood
+```
+
+This is for [solomonar.server](../../server/README.md). It has the types; `Handlers`, a `service` with a function for each
+operation; and `Offered`, a layer that has the server call them. You write a layer of `Handlers` in a file of its own, so the
+code can be written anew when the WSDL changes. The compiler then says which functions are missing or no longer fit.
+
+For `SetValve` of the made-up [valves.wsdl](../../fixtures/synthetic/valves.wsdl), a whole `main.blood`:
+
+```blood
+namespace valve_service
+
+layer Mine: Handlers {
+    fn set_valve(call: solomonar.server.Call, request: SetValve) -> ValveState fails { solomonar.server.Refusal } {
+        if request.opening > 1.0 { fail solomonar.server.refuse(.Sender, "${call.user ?? ""}, it does not open that far") }
+        ValveState { at: .None, opening: .Value(request.opening), flow: [] }
+    }
+}
+
+layer OneUser: solomonar.server.Logins {
+    fn check(attempt: solomonar.server.Attempt) -> bool fails { solomonar.server.Unavailable } {
+        attempt.user == "ana" && attempt.matches(std.Redacted.new("made-up"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, Mine, Offered, OneUser } {
+        try {
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            let (server, handle) = solomonar.server.bind(solomonar.server.Settings { port: 8080, path: "/valves" })?
+            defer handle.release()
+            solomonar.server.Server.run_on_signals(move server, signals)?
+            0
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln(kind.message())
+                1
+            }
+            e => {
+                std.sys.Stdio.eprintln("$e")
+                1
+            }
+        }
+    }
+}
+```
+
+The `package.blood` of [readings](../../examples/readings/package.blood) fits it, with another name. `Mine` can have
+`needs { std.sys.Fs }` and the like.
+
+It needs a workspace with solomonar in it. In a folder next to a clone of solomonar, `workspace.blood` is this, and
+`blood pkg lock` comes before the first build:
+
+```blood
+Workspace {
+    members: ["solomonar", "solomonar/server", "valve_service"]
+    toolchain: "0.0.30"
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
+```
+
+- **Logins:** the policy that wsdl2blood knows makes `Offered` ask for a UsernameToken. Most WSDLs say nothing of a login, even
+  if the service has one. `Offered` then has a parameter that you must set: `Offered(.Basic)`, or `Offered(.Open)` to let
+  everybody in.
+- **HTTPS** is not switched on by a policy that asks for it: set `Settings.certificate`, or have a proxy in front.
+- **Headers** of the request are a parameter, as in the client. An operation with headers in its reply returns a struct with
+  the `reply` and an `Option` for each.
+- **Declared faults:** `solomonar.server.refuse_with(.Sender, "..", ParcelRefused { .. })`.
+- **An operation without a reply** returns nothing, and the client gets an empty 202 after that.
+- **Not checked** is what the comments on the fields say, such as a pattern. Your functions have to.
+- The WSDL itself is not served, so give it to your clients some other way.
 
 ## Stand-ins
 

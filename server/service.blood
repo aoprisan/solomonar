@@ -58,16 +58,34 @@ pub fn Call.header<T: solomonar.Xml + solomonar.Message>(c: Call) -> T fails { R
     fail refuse(.Sender, "no ${solomonar.Message.element<T>().local} header")
 }
 
-/// The reply, ready to be sent.
-pub fn Call.reply<T: solomonar.Xml + solomonar.Message>(c: Call, value: T) -> Done fails { Refusal } {
-    let body = solomonar.write_envelope(c.version, { mut w => write_stamp(c.version, c.stamp, mut w)? }, { mut w => solomonar.encode<T>(value, mut w)? }) catch {
+/// The reply, ready to be sent. `headers` are blocks for its Header, made with `as_header`.
+pub fn Call.reply<T: solomonar.Xml + solomonar.Message>(c: Call, value: T, headers: [solomonar.Fragment] = []) -> Done fails { Refusal } {
+    let body = solomonar.write_envelope(c.version, { mut w =>
+        write_stamp(c.version, c.stamp, mut w)?
+        w.rest(headers)?
+    }, { mut w => solomonar.encode<T>(value, mut w)? }) catch {
         e => fail refuse(.Receiver, "the reply cannot be written: $e")
     }
-    Done { body }
+    Done { body: .Some(body) }
 }
 
-/// Comes only from `Call.reply`, so an operation cannot send something that is no envelope.
-pub struct Done { priv body: Vec<u8> }
+/// For an operation that has no reply: the client gets an empty 202. It gets it only now, so what takes long is better
+/// left to something else.
+pub fn Call.accept(_: Call) -> Done { Done { body: .None } }
+
+/// A header block for `Call.reply`.
+pub fn as_header<T: solomonar.Xml + solomonar.Message>(value: T) -> solomonar.Fragment fails { Refusal } {
+    fragment<T>(value) catch { e => fail refuse(.Receiver, "a header of the reply cannot be written: $e") }
+}
+
+priv fn fragment<T: solomonar.Xml + solomonar.Message>(value: T) -> solomonar.Fragment fails { solomonar.EncodeError } {
+    let w = solomonar.Writer.new()
+    solomonar.encode<T>(value, mut w)?
+    solomonar.Fragment { name: solomonar.Message.element<T>(), xml: std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w)) }
+}
+
+/// Comes only from `Call.reply` and `Call.accept`, so an operation cannot send something that is no envelope.
+pub struct Done { priv body: Option<Vec<u8>> }
 
 /// Whose problem it is: `Client` and `Server` in SOAP 1.1, `Sender` and `Receiver` in 1.2.
 @derive(Copy, Eq, Show)
@@ -86,8 +104,6 @@ pub fn refuse(blame: Blame, why: str) -> Refusal { Refusal { blame, why: why.clo
 
 /// A fault that the WSDL declares. The client reads `detail` with `Fault.detail_as`.
 pub fn refuse_with<T: solomonar.Xml + solomonar.Message>(blame: Blame, why: str, detail: T) -> Refusal {
-    let w = solomonar.Writer.new()
-    solomonar.encode<T>(detail, mut w) catch { e => return refuse(.Receiver, "the detail of a fault cannot be written: $e") }
-    let xml = std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w))
-    Refusal { blame, why: why.clone(), detail: .Some(solomonar.Fragment { name: solomonar.Message.element<T>(), xml }) }
+    let written = fragment<T>(detail) catch { e => return refuse(.Receiver, "the detail of a fault cannot be written: $e") }
+    Refusal { blame, why: why.clone(), detail: .Some(written) }
 }

@@ -109,7 +109,7 @@ priv fn action_fits(action: str, v: solomonar.SoapVersion, r: Received) -> bool 
 
 priv fn success(v: solomonar.SoapVersion, move done: Done) -> Reply {
     let Done { body } = move done
-    soap(v, 200, move body)
+    match move body { .Some(envelope) => soap(v, 200, move envelope), .None => Reply { status: 202, content_type: "", body: [] } }
 }
 
 priv fn refused(c: Call, why: Refusal) -> Reply {

@@ -1,0 +1,295 @@
+/// Written by wsdl2blood. Change the WSDL and run it again: what is yours goes in a file of its own, as a layer of `Handlers`.
+namespace parcels.soap
+
+/// What the service does. For a fault, fail with `solomonar.server.refuse` or `refuse_with`.
+pub shareable service Handlers {
+    /// `Count`, SOAP 1.2.
+    fn count(call: solomonar.server.Call, headers: CountHeaders, request: Count) -> CountAnswer fails { solomonar.server.Refusal }
+    /// `Track`, SOAP 1.2.
+    /// It has no reply. The client hears that the message was taken once this returns.
+    fn track(call: solomonar.server.Call, request: Track) fails { solomonar.server.Refusal }
+    /// `SendParcel`, SOAP 1.2.
+    /// Declared faults, for `solomonar.server.refuse_with`: `ParcelRefused`.
+    fn send_parcel(call: solomonar.server.Call, request: SendParcel) -> Parcel fails { solomonar.server.Refusal }
+}
+
+/// Has `solomonar.server` call the `Handlers`. `login` is for the operations for which the WSDL
+/// asks none: `.Open` lets everybody use them.
+pub layer Offered(login: solomonar.server.Login): solomonar.server.Operations needs { Handlers } {
+    fn offered() -> Vec<solomonar.server.Operation> {
+        [
+            solomonar.server.Operation { name: "Count", request: solomonar.Message.element<Count>(), action: "urn:example:Count", versions: [.V12], login: login, headers: [solomonar.Message.element<Session>(), solomonar.Message.element<Origin>()] },
+            solomonar.server.Operation { name: "Track", request: solomonar.Message.element<Track>(), action: "urn:example:Track", versions: [.V12], login: login },
+            solomonar.server.Operation { name: "SendParcel", request: solomonar.Message.element<SendParcel>(), action: "urn:example:Send", versions: [.V12], login: login },
+        ]
+    }
+
+    fn perform(call: solomonar.server.Call) -> solomonar.server.Done fails { solomonar.server.Refusal } {
+        match call.operation {
+            "Count" => {
+                let answer = Handlers.count(call, CountHeaders { session: call.header<Session>()?, origin: call.header<Origin>()? }, call.read<Count>()?)?
+                call.reply<Counted>(answer.reply, answer.headers()?)?
+            }
+            "Track" => {
+                Handlers.track(call, call.read<Track>()?)?
+                call.accept()
+            }
+            "SendParcel" => call.reply<Parcel>(Handlers.send_parcel(call, call.read<SendParcel>()?)?)?
+            _ => fail solomonar.server.refuse(.Receiver, "no such operation")
+        }
+    }
+}
+
+/// The reply of `Count`, and the headers that may go with it.
+@derive(Show)
+pub struct CountAnswer {
+    pub reply: Counted
+    pub session: Option<Session>
+}
+
+priv fn CountAnswer.headers(a: CountAnswer) -> Vec<solomonar.Fragment> fails { solomonar.server.Refusal } {
+    let out: Vec<solomonar.Fragment> = []
+    if a.session is .Some(h) { out.push(solomonar.server.as_header<Session>(h)?) }
+    out
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct CoolDepot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+    @solomonar.Xml(name: "Degrees") pub degrees: decimal.Decimal
+}
+
+/// A `Stop`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyStop {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels") Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Depot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+}
+
+/// A `Depot`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyDepot {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels", declared: true) Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Count {
+    @solomonar.Xml(name: "At") pub at: Option<AnyDepot>
+}
+
+impl solomonar.Message for Count {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Count" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Counted {
+    @solomonar.Xml(name: "Total") pub total: i32
+    @solomonar.Xml(name: "Stop") pub stop: Vec<AnyStop>
+}
+
+impl solomonar.Message for Counted {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Counted" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Session {
+    @solomonar.Xml(name: "Key") pub key: str
+    @solomonar.Xml(name: "until", attr: true) pub until: Option<solomonar.Date>
+}
+
+impl solomonar.Message for Session {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Session" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:addresses")
+pub struct Origin {
+    @solomonar.Xml(name: "Country") pub country: str
+}
+
+impl solomonar.Message for Origin {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:addresses", local: "Origin" } }
+}
+
+/// The headers of `Count`. Make one an `Option` if the service does not insist on it.
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct CountHeaders {
+    @solomonar.Xml(name: "Session", ns: "urn:example:parcels") pub session: Session
+    @solomonar.Xml(name: "Origin", ns: "urn:example:addresses") pub origin: Origin
+}
+
+/// No name of its own: it is its fields.
+impl solomonar.Message for CountHeaders {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "", local: "" } }
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum BoxChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Box {
+    @solomonar.Xml(choice: true) pub choice: BoxChoice
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum TrackChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Track {
+    @solomonar.Xml(choice: true) pub choice: TrackChoice
+}
+
+impl solomonar.Message for Track {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Track" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:addresses")
+pub struct Address {
+    @solomonar.Xml(name: "Street") pub street: str
+    @solomonar.Xml(name: "Town") pub town: str
+    /// Not checked: that it is an xs:token.
+    @solomonar.Xml(name: "Country") pub country: Option<str>
+    @solomonar.Xml(name: "checked", attr: true, ns: "urn:example:addresses") pub checked: Option<bool>
+}
+
+@derive(Copy, Eq, Show, solomonar.Scalar, solomonar.Xml)
+pub enum Unit {
+    @solomonar.Scalar(text: "kg") Kg
+    @solomonar.Scalar(text: "g") G
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Weight {
+    @solomonar.Xml(text: true) pub value: decimal.Decimal
+    @solomonar.Xml(name: "unit", attr: true) pub unit: Unit
+    /// Left out, it means `0`.
+    @solomonar.Xml(name: "value", attr: true) pub value_attr: Option<i32>
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Person {
+    @solomonar.Xml(name: "Name") pub name: str
+    @solomonar.Xml(name: "Pin") pub pin: str
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum SendParcelChoice {
+    @solomonar.Choice(name: "Person") Person { value: Person }
+    @solomonar.Choice(name: "LockerId") LockerId { value: i32 }
+    @solomonar.Choice(name: "Address", ns: "urn:example:addresses") Address { value: Address }
+}
+
+@derive(Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct SendParcel {
+    /// Not checked: 1 to 2 times.
+    @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Vec<Address>
+    @solomonar.Xml(name: "Weight") pub weight: Weight
+    @solomonar.Xml(name: "Remark", ns: "urn:example:addresses") pub remark: Option<solomonar.Nillable<str>>
+    @solomonar.Xml(choice: true) pub choice: SendParcelChoice
+    /// Whatever else is in it.
+    /// Not checked: 0 to 2 times, only from `##other`.
+    @solomonar.Xml(rest: true) pub others: Vec<solomonar.Fragment>
+    @solomonar.Xml(name: "password", attr: true) pub password: Option<std.Redacted<str>>
+    @solomonar.Xml(name: "lang", attr: true, ns: "http://www.w3.org/XML/1998/namespace") pub lang: Option<str>
+    // It may have other attributes, which are not read.
+}
+
+impl solomonar.Message for SendParcel {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "SendParcel" } }
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum ParcelChoice {
+    @solomonar.Choice(name: "Scanned") Scanned { value: solomonar.DateTime }
+    @solomonar.Choice(name: "Note") Note { value: solomonar.Nillable<str> }
+    @solomonar.Choice(name: "Inner") Inner { value: Box }
+}
+
+@derive(Copy, Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum ParcelChoice2 {
+    @solomonar.Choice(name: "Lost") Lost { value: bool }
+    @solomonar.Choice(name: "Found") Found { value: solomonar.Date }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Plan {
+    /// Not checked: 2 to 5 times.
+    @solomonar.Xml(name: "Day") pub day: Vec<solomonar.Date>
+    /// Not checked: that it is one of 2 4.
+    @solomonar.Xml(name: "Size") pub size: i32
+    /// Not checked: that it fits the list `Numbers` of the schema.
+    @solomonar.Xml(name: "Shelves") pub shelves: str
+    /// Not checked: that it fits the union `SizeOrUnit` of the schema.
+    @solomonar.Xml(name: "Limit") pub limit: str
+    /// Empty, it means `9`, but that is an error here.
+    @solomonar.Xml(name: "Hour") pub hour: i32
+    /// Always `EU`, which is not checked.
+    @solomonar.Xml(name: "Zone") pub zone: str
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Parcel {
+    @solomonar.Xml(name: "id") pub id: i32
+    /// Not checked: that it is an xs:time.
+    @solomonar.Xml(name: "Pickup") pub pickup: str
+    @solomonar.Xml(name: "Weight") pub weight: solomonar.Nillable<Weight>
+    @solomonar.Xml(name: "Address", ns: "urn:example:addresses") pub address: Address
+    @solomonar.Xml(choice: true) pub choice: Vec<ParcelChoice>
+    @solomonar.Xml(choice: true) pub choice2: Option<ParcelChoice2>
+    @solomonar.Xml(name: "Plan") pub plan: Option<Plan>
+    /// Always `2`, which is not checked.
+    @solomonar.Xml(name: "version", attr: true) pub version: Option<str>
+    /// Not checked: maxLength.
+    @solomonar.Xml(name: "id", attr: true) pub id_attr: str
+    @solomonar.Xml(name: "sent", attr: true) pub sent: Option<solomonar.Date>
+}
+
+impl solomonar.Message for Parcel {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Parcel" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels", any_order: true)
+pub struct ParcelRefused {
+    @solomonar.Xml(name: "Reason") pub reason: str
+    @solomonar.Xml(name: "Allowed") pub allowed: Option<Weight>
+}
+
+impl solomonar.Message for ParcelRefused {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "ParcelRefused" } }
+}
