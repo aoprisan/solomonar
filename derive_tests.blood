@@ -330,3 +330,85 @@ test "what is no choice does not compile" {
     let as_choice = std.meta.AttrArg { key: "choice", value: .Bool { value: true } }
     assert derive_refusal([an_ns()], [a_field("c", 0, [as_choice, str_attr("name", "x")])]) == "c: the names of a choice are on its variants"
 }
+
+@derive(Eq, Show, Xml)
+@Xml(ns: "urn:a")
+priv struct Kept { first: Option<Fragment>, rest: Vec<Nillable<Fragment>>, last: u8 }
+impl Message for Kept { fn element() -> Name { Name { uri: "urn:a", local: "Kept" } } }
+
+priv fn kept(inside: str) -> Result<Kept, DecodeError> { try decode<Kept>(Fragment { name: Kept.element(), xml: "<k:Kept xmlns:k=\"urn:a\" xmlns:p=\"urn:p\">$inside<k:last>9</k:last></k:Kept>" }) }
+
+test "what may be anything is kept as it is" {
+    let rest = "<k:rest/><k:rest>t</k:rest><k:rest i:nil=\"1\" xmlns:i=\"$XSI_NS\"/>"
+    let x = kept("<k:first a=\"1\" p:t=\"p:T\">x<!-- c --><b> y </b><k:first p:c=\"2\"/>\n<![CDATA[<z]]></k:first>$rest")?
+    let .Some(f) = x.first.clone() else { assert false; return }
+    assert f.name == Name { uri: "urn:a", local: "first" } && f.texts()? == ["x", "y", "<z"]
+    assert f.xml == "<k:first xmlns:p=\"urn:p\" xmlns:k=\"urn:a\" a=\"1\" p:t=\"p:T\">x<!-- c --><b> y </b><k:first p:c=\"2\"/>\n<![CDATA[<z]]></k:first>"
+    assert f.open()?.children[1].open()?.attr("urn:p", "c") == .Some("2")
+    assert Fragment { name: Kept.element(), xml: "<a> <b>1</b>\n<c/> 2 </a>" }.texts()? == ["1", "2"]
+    assert x.rest.len() == 3 && x.rest[0] is .Value(e) && e.open()?.children.is_empty() && x.rest[1] is .Value(t) && t.texts()? == ["t"] && x.rest[2] is .Nil && x.last == 9
+    // Written and read again, it says the same, with the prefix in `p:T` still declared.
+    let again = decode<Kept>(sent(x)?)?
+    let .Some(g) = again.first.clone() else { assert false; return }
+    let (a, b) = (f.open()?, g.open()?)
+    assert a.name == b.name && a.attrs == b.attrs && a.text == b.text && g.texts()? == f.texts()? && b.children.len() == 2 && b.children[0].name == Name { uri: "", local: "b" }
+    let r = g.reader()
+    let _ = r.next()?
+    assert r.resolve_prefix("p") == .Some("urn:p") && again.rest.len() == 3 && again.rest[2] is .Nil
+    assert kept("<k:first i:nil=\"true\" xmlns:i=\"$XSI_NS\"/>") is .Err(.UnexpectedNil { .. })
+    assert (try sent(Kept { first: .Some(Fragment { name: Kept.element(), xml: "<a><b></a>" }), rest: [], last: 1 })) is .Err(.Fragment)
+}
+
+test "the field names a fragment, and its own declarations stay apart" {
+    // `n0` is what the writer would call a namespace itself, and `p` changes its meaning inside.
+    let xml = "<other xmlns=\"urn:o\" xmlns:n0=\"urn:1\" xmlns:n1=\"urn:2\" n1:a=\"n0:v\"><in xmlns=\"\" xmlns:n0=\"urn:3\" n0:b=\"n0:w\"/></other>"
+    let x = Kept { first: .Some(Fragment { name: Kept.element(), xml }), rest: [], last: 1 }
+    let .Some(g) = decode<Kept>(sent(x)?)?.first else { assert false; return }
+    let e = g.open()?
+    assert e.name == Name { uri: "urn:a", local: "first" } && e.attr("urn:2", "a") == .Some("n0:v") && e.children[0].name == Name { uri: "", local: "in" } && e.children[0].open()?.attr("urn:3", "b") == .Some("n0:w")
+    let r = e.children[0].reader()
+    let _ = r.next()?
+    assert r.resolve_prefix("n0") == .Some("urn:3")
+}
+
+test "a prefix with another meaning does not change a name" {
+    let xml = "<a xmlns:p=\"urn:0\" xmlns:q=\"urn:0\"><p:b xmlns:q=\"urn:3\" t=\"q:T\"/></a>"
+    let .Some(g) = decode<Kept>(sent(Kept { first: .Some(Fragment { name: Kept.element(), xml }), rest: [], last: 1 })?)?.first else { assert false; return }
+    let child = g.open()?.children[0]
+    assert child.name == Name { uri: "urn:0", local: "b" }
+    let r = child.reader()
+    let _ = r.next()?
+    assert r.resolve_prefix("q") == .Some("urn:3")
+    // A declaration ends with its element, so the next one makes its own.
+    let twins = "<b xmlns:p=\"urn:1\" t=\"p:T\"/>".repeat(2)
+    assert std.text.split(sent(Kept { first: .Some(Fragment { name: Kept.element(), xml: "<a>$twins</a>" }), rest: [], last: 1 })?.xml, "xmlns:p=\"urn:1\"").len() == 3
+    // `xml` may be declared, to what it means anyway.
+    assert sent(Kept { first: .Some(Fragment { name: Kept.element(), xml: "<a xmlns:xml=\"$XML_NS\" xml:lang=\"ro\"/>" }), rest: [], last: 1 })?.xml.contains("<first xml:lang=\"ro\"/>")
+    // Of the element itself, the writer has chosen the prefix before.
+    let w = Writer.new()
+    w.start_prefixed("s", "urn:s", "r")
+    w.start("urn:s", "x")
+    assert (try Xml.write_xml(Fragment { name: Kept.element(), xml: "<a xmlns:s=\"urn:t\"/>" }, mut w)) == .Err(.Fragment)
+}
+
+test "many fragments do not multiply a long declaration" {
+    let long = "u".repeat(50_000)
+    let many = "<k:rest/>".repeat(300)
+    let xml = "<k:Kept xmlns:k=\"urn:a\" xmlns:p=\"$long\">$many<k:last>9</k:last></k:Kept>"
+    assert (try decode<Kept>(Fragment { name: Kept.element(), xml })) is .Err(.Xml { error: .TooLarge { .. } })
+}
+
+test "random elements survive as fragments" {
+    verify.property(seed: 72, trials: 500) { mut t =>
+        let doc = ""
+        grow(mut t, mut doc, 0)
+        let .Ok(named) = (try open_document(doc, Limits {})) else { return true }
+        let x = Kept { first: .Some(Fragment { name: named.name.clone(), xml: doc.clone() }), rest: [], last: 1 }
+        let back = decode<Kept>(sent(x) ?? { return false }) ?? { return false }
+        let .Some(g) = back.first else { return false }
+        let e = g.open() ?? { return false }
+        if e.attrs != named.attrs || e.text != named.text || e.children.len() != named.children.len() { return false }
+        for i in 0..e.children.len() { if e.children[i].name != named.children[i].name || (try e.children[i].texts()) != (try named.children[i].texts()) { return false } }
+        true
+    }
+}

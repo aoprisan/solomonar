@@ -213,10 +213,13 @@ priv fn sample_of(ty: str) -> str {
     }
 }
 
-priv fn unread() -> BloodType { BloodType { name: "solomonar.Unread", traits: .CopyAndEq, unchecked: "what is in it, which is not read", sample: "solomonar.Unread {}" } }
+/// The type of what may be anything.
+priv fn anything() -> BloodType {
+    BloodType { name: "solomonar.Fragment", traits: .OnlyEq, unchecked: "what is in it, which may be anything", sample: "solomonar.Fragment { name: solomonar.Name { uri: \"\", local: \"any\" }, xml: \"<any/>\" }" }
+}
 
 /// Whether a complexType is nothing but one `xs:any` that may be missing, as .NET writes types of its own.
-/// Nothing of these is read, so their attributes do not matter.
+/// These are kept as they come, so their attributes do not matter.
 priv fn holds_anything(f: solomonar.Fragment, at: str) -> bool fails { Refused } {
     let e = open(f)?
     let all = [p.clone() for p in parts(e, at)? if p.name.local != "attribute"]
@@ -228,7 +231,7 @@ priv fn holds_anything(f: solomonar.Fragment, at: str) -> bool fails { Refused }
 /// The type called `name`, written out if it is the schema's own.
 priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
     if name.uri == XSD {
-        if name.local == "anyType" { return unread() }
+        if name.local == "anyType" { return anything() }
         if text_sample(name.local) is .Some(text) { return BloodType { name: "str", traits: .OnlyEq, unchecked: "that it is an xs:${name.local}", sample: if text == "" { "" } else { quoted(text)? } } }
         let known = scalar(name.local) ?? { fail Refused { why: "$at: xs:${name.local} is not supported" } }
         return scalar_type(known)
@@ -236,7 +239,7 @@ priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails
     let key = "type ${name.uri} ${name.local}"
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
     let t = find(g, "complexType", name, at)?
-    if holds_anything(t.xml, at)? { return unread() }
+    if holds_anything(t.xml, at)? { return anything() }
     match claim(mut g, key, pascal(name.local)?, at)? {
         .Err(done) => struct_type(done.name, done.traits)
         .Ok(fresh) => {

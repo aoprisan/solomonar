@@ -314,6 +314,19 @@ its stand-in were valid by libxml2. The code for WSDLs read before is the same t
 **How it was checked:** the made-up parcels got three choices. libxml2 found requests and replies valid.
 Not checked: a real service with one.
 
+## Keeping what may be anything
+
+`Unread` dropped the content, and with it, for example, the errors that a service lists in an untyped element. A
+`Fragment` keeps it, cut out of the reply as it came.
+
+- **Declarations around it are added to it**, so names and prefixes mean what they did. How much that may add is limited
+  for a whole message, as thousands of small fragments could each get a long declaration.
+- **Written**, it goes through the reader and the writer again, so text that is no XML is an error and never sent. The name is the field's.
+
+**How it was checked:** a property test writes and reads 500 random elements. It found that an element which gives a prefix
+another meaning could lose its own name, when the writer had taken that prefix for it. The declarations now count first.
+Two real WSDLs, which are not in the repository, have such elements: 50 operations, 100 calls by a Python client, 100 valid replies. Not checked: a real reply with such an element.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one

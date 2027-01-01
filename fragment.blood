@@ -10,6 +10,23 @@ pub struct Fragment {
     pub xml: str
 }
 
+/// All text in the element, at any depth and in order, without what is only white space. For showing what a
+/// service put where anything may stand, such as the errors it found.
+pub fn Fragment.texts(f: Fragment) -> Vec<str> fails { XmlError } {
+    let r = f.reader()
+    let out: Vec<str> = []
+    loop {
+        match r.next()? {
+            .Event { event: .Text { text } } => {
+                let t = std.text.trim(text)
+                if t != "" { out.push(t.clone()) }
+            }
+            .Event { .. } => {}
+            .Eof | .NeedMore => return out
+        }
+    }
+}
+
 /// An element opened one level deep.
 @derive(Eq, Show)
 pub struct Element {

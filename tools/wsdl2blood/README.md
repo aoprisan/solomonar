@@ -23,7 +23,8 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
 - **Extended types:** a struct has the fields of the types that its own extends, first. Where a service sends such a
   type in place of the one that the WSDL names (`xsi:type`), what it adds is an error.
 - **Anything at all:** an `xs:anyType`, or a type that is only an optional `xs:any`, such as .NET's time zones, is a
-  `solomonar.Unread`. What is in it is dropped, and the field's comment says so.
+  `solomonar.Fragment`: the element as it came. `open()` gives its children, and `texts()` all the text in it, which is
+  often enough to read the errors that a service found.
 - **A choice** is an enum with the elements as variants, in a field called `choice`, then `choice2`. One that may come
   many times is a `Vec`, which keeps the order. Not read: a choice between whole sequences.
 - **Attributes** are fields after the elements. One that has the name of an element gets `_attr` behind it. A default or

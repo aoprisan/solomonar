@@ -94,11 +94,14 @@ pub struct Cursor {
     priv r: Reader
     priv levels: Vec<Level>
     priv ahead: Ahead
+    /// What `r` reads, for cutting out a `Fragment`, and how much has been added to those.
+    priv source: str
+    priv added: u64
 }
 
 /// Reads `f` as a `T`, checking its name first.
 pub fn decode<T: Xml + Message>(f: Fragment) -> T fails { DecodeError } {
-    let c = Cursor { r: f.reader(), levels: [], ahead: .Unread }
+    let c = Cursor { r: f.reader(), levels: [], ahead: .Unread, source: f.xml.clone(), added: 0 }
     let name = Message.element<T>()
     c.field<T>(name.uri, name.local)?
 }
@@ -211,8 +214,60 @@ pub fn Cursor.skip_rest(mut c: Cursor) fails { DecodeError } {
     }
 }
 
-/// An element that may hold anything (`xs:anyType`, or nothing but an `xs:any`). What is in it is dropped, and
-/// writing one gives an empty element.
+/// An element that may hold anything (`xs:anyType`, or nothing but an `xs:any`), kept as it is, to be looked at with
+/// `Fragment.open` or `Fragment.texts`.
+///
+/// Written, it gets the name of its field, whatever its own is. Prefixes inside values keep their meaning; a value that
+/// relies on the default namespace may not.
+impl Xml for Fragment {
+    fn write_xml(f: Fragment, mut w: Writer) fails { EncodeError } {
+        let r = f.reader()
+        let depth: u64 = 0
+        loop {
+            match (r.next() catch { _ => fail .Fragment }) {
+                .Event { event: .Start { name, attrs } } => {
+                    let own = r.bindings[r.frames[r.frames.len() - 1].outer_bindings..]
+                    if depth > 0 { start_declaring(mut w, own, name.uri, name.local) } else { declare_all(mut w, own)? }
+                    depth += 1
+                    for a in attrs { w.attr(a.name.uri, a.name.local, a.value)? }
+                }
+                .Event { event: .End { .. } } => {
+                    depth -= 1
+                    if depth > 0 { w.end() }
+                }
+                .Event { event: .Text { text } } => w.text(text)?
+                .Eof | .NeedMore => return
+            }
+        }
+    }
+
+    fn read_xml(mut c: Cursor) -> Fragment fails { DecodeError } {
+        let from = c.r.tag_from
+        let name = c.r.frames[c.r.frames.len() - 1].name.clone()
+        let (name_len, context) = outer_context(c.r)
+        c.added += context.len()
+        if c.added > MAX_ADDED_BYTES { fail .Xml { error: .TooLarge { max: MAX_ADDED_BYTES } } }
+        pass_over(mut c)?
+        let after_name = from + 1 + name_len
+        Fragment { name, xml: "${c.source[from..after_name]}$context${c.source[after_name..c.r.tag_to]}" }
+    }
+}
+
+/// Reads to the end of the element that the cursor is in, whatever is in it.
+priv fn pass_over(mut c: Cursor) fails { DecodeError } {
+    let depth: u64 = 1
+    while depth > 0 {
+        match pull(mut c)? {
+            .Start { .. } => depth += 1
+            .End { .. } => depth -= 1
+            .Text { .. } => {}
+        }
+    }
+    c.ahead = .Close
+}
+
+/// Like a `Fragment`, for an element whose content is of no interest: it is dropped, and writing one gives an empty
+/// element.
 @derive(Copy, Eq, Show)
 pub struct Unread {}
 
@@ -220,15 +275,7 @@ impl Xml for Unread {
     fn write_xml(_: Self, mut _w: Writer) fails { EncodeError } {}
 
     fn read_xml(mut c: Cursor) -> Self fails { DecodeError } {
-        let depth: u64 = 1
-        while depth > 0 {
-            match pull(mut c)? {
-                .Start { .. } => depth += 1
-                .End { .. } => depth -= 1
-                .Text { .. } => {}
-            }
-        }
-        c.ahead = .Close
+        pass_over(mut c)?
         Unread {}
     }
 }
