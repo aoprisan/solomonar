@@ -359,6 +359,45 @@ Not checked: a real service with declared faults.
 another meaning could lose its own name, when the writer had taken that prefix for it. The declarations now count first.
 Two real WSDLs, which are not in the repository, have such elements: 50 operations, 100 calls by a Python client, 100 valid replies. Not checked: a real reply with such an element.
 
+## Can Blood's HTTP server run handlers that do I/O?
+
+Yes, but the obvious way serves one request at a time. Run on 2027-01-01 with throwaway programs on
+Blood 0.0.28 and a Python client; they are not in the repository.
+
+| Way in | I/O in the handler | While one handler waits |
+|---|---|---|
+| `http.Handler` | refused: "traits are strictly pure" | |
+| `http.App` with `http.serve_with` | works: it is a service, so its layer may need any other | everybody waits |
+| `http.Exchange`, routes with `BodyPlan.Worker`, `http.WorkerPool` | works, on worker threads | the others are answered |
+
+- **`serve_with` runs `App.handle` on the thread that serves all connections.** Three requests at once that wait
+  500 ms each took 0.5, 1.0 and 1.4 s, and a quick one sent after a slow one took 0.47 s.
+- **With two workers** the quick one was answered at once, and the three took 0.5, 0.5 and 0.9 s. Files and
+  `http.Client` worked in both. TLS 1.3, through `BoundServer.run_tls_on_signals`, gave the same results.
+- **What a worker uses must be `shareable`**, and the compiler checks it. `Fs`, `Net`, `Clock`, `Random` and
+  `http.Client` are, and so can a service of our own be. Its layer is where a caller puts the I/O.
+- **`sql.Db` is not.** A layer that needs it is refused (`layer_service_mismatch`). One that opens it inside each
+  operation is accepted: `sql.sqlite.Open(file)` ran on four tasks at once, and `sql.pg.Pooled(pool)`, which
+  keeps its connections, compiles. No PostgreSQL server was tried. `sql.sqlite.Memory` would be empty each time.
+
+Limits and shutdown, as observed with the worker pool:
+
+- **Too many requests** (`OffloadOptions.max_in_flight`, running and waiting together): a 503 with
+  `Retry-After`, as plain text and not as a SOAP fault.
+- **Too many connections** (`max_conns`): the next one is closed without an answer. `Config.queue_at_cap` lets it
+  wait instead (source).
+- **SIGTERM:** new connections are refused, a running request gets its reply, and the program ends with status 0.
+- **`drain_ms` limits the wait for clients, not for operations.** With a drain of 2 s and an operation of 4 s, the client
+  was cut off after 2 s, but the program ended only after 4. Nothing stops a running operation, so one
+  that can hang needs a time limit of its own.
+- **A trap ends the whole program**, also on a worker, with status 101 and all connections lost. So no request may
+  lead to one.
+- **The address** is an IPv4 number, loopback by default. `http.ANY_ADDR` was reachable from outside loopback.
+
+So `solomonar.server` should stand on `Exchange` and a `WorkerPool`, and its operations should be a `shareable` service.
+`http.App` cannot give "many connections at once" as soon as one operation waits. Handing connections
+to tasks ourselves, as `soapserver` would need, would repeat what the pool already does.
+
 ## How the reader was checked
 
 - Every document in the test corpus reads the same whole, cut in two at every byte, and fed one
