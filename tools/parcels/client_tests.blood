@@ -1,11 +1,48 @@
 /// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
 namespace parcels.client
 
+/// `Track`, SOAP 1.2.
+/// It has no reply: that it does not fail means only that the server took the message.
+pub fn track(endpoint: solomonar.Endpoint, request: Track)
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.send<Track>(endpoint, "urn:example:Track", request)?
+}
+
 /// `SendParcel`, SOAP 1.2.
 /// Declared faults, for `solomonar.Fault.detail_as`: `ParcelRefused`.
 pub fn send_parcel(endpoint: solomonar.Endpoint, request: SendParcel) -> Parcel
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
     solomonar.call<SendParcel, Parcel>(endpoint, "urn:example:Send", request)?
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum BoxChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Box {
+    @solomonar.Xml(choice: true) pub choice: BoxChoice
+}
+
+@derive(Eq, Show, solomonar.Choice)
+@solomonar.Choice(ns: "urn:example:parcels")
+pub enum TrackChoice {
+    @solomonar.Choice(name: "Box") Box { value: Box }
+    @solomonar.Choice(name: "Empty") Empty { value: bool }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Track {
+    @solomonar.Xml(choice: true) pub choice: TrackChoice
+}
+
+impl solomonar.Message for Track {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Track" } }
 }
 
 @derive(Eq, Show, solomonar.Xml)
@@ -62,19 +99,6 @@ pub struct SendParcel {
 
 impl solomonar.Message for SendParcel {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "SendParcel" } }
-}
-
-@derive(Eq, Show, solomonar.Choice)
-@solomonar.Choice(ns: "urn:example:parcels")
-pub enum BoxChoice {
-    @solomonar.Choice(name: "Box") Box { value: Box }
-    @solomonar.Choice(name: "Empty") Empty { value: bool }
-}
-
-@derive(Eq, Show, solomonar.Xml)
-@solomonar.Xml(ns: "urn:example:parcels")
-pub struct Box {
-    @solomonar.Xml(choice: true) pub choice: BoxChoice
 }
 
 @derive(Eq, Show, solomonar.Choice)

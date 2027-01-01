@@ -131,8 +131,10 @@ Everything written back was valid, and booleans, numbers and base64 kept their v
   or in a Basic header. Other spellings (URL or JSON escaping) and the text of faults are not filtered.
 - UsernameToken marks its header `mustUnderstand="1"`, sends a nonce and `Created` only with a digest,
   and writes times to the millisecond.
-- Not there yet: caller-supplied request headers, one-way operations (a 202 with no body is `NotSoap`),
-  and quirks, which wait for a real server to show one.
+- `send` is for operations without a reply. It takes any 2xx with an empty body, and an envelope with an empty Body, as
+  some servers send. Anything in the Body is an error: the WSDL would be wrong about the operation. For `call`, a 202
+  with no body is still `NotSoap`.
+- Not there yet: caller-supplied request headers, and quirks, which wait for a real server to show one.
 
 ## How the call layer was checked
 

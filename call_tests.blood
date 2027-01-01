@@ -203,6 +203,38 @@ test "a header of the service's own" {
 
 // ---- What comes back ----
 
+priv fn last_request() -> http.ClientRequest needs { http.ClientStubCtrl } {
+    let all = http.ClientStubCtrl.requests()
+    all[all.len() - 1].clone()
+}
+
+test "an operation without a reply" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let request = GetMeter { serial: "A-1", since: .None }
+        for v in [SoapVersion.V11, .V12] {
+            let e = plain(v)
+            for (status, body) in [(202u16, ""), (200, ""), (204, " \n"), (202, env(v, "<e:Body/>")), (200, env(v, "<e:Header/><e:Body> </e:Body>"))] {
+                answer(status, "", body)
+                assert (try send(e, "urn:GetMeter", request)) is .Ok(_)
+                assert sent_text(last_request()).contains("<Serial>A-1</Serial>")
+            }
+            let fails: Vec<(u16, str, str)> = [
+                (500, "", "NotSoap"), (302, "", "NotSoap"), (200, "<html/>", "NotSoap"), (200, "ok", "NotSoap"), (500, env(v, "<e:Body/>"), "BadStatus"), (200, env(v, REPLY), "BadEnvelope"),
+                (500, env(.V11, FAULT11), "Fault"), (200, env(.V11, FAULT11), "Fault"), (200, env(v, "<e:Header><x xmlns=\"u\" e:mustUnderstand=\"1\"/></e:Header><e:Body/>"), "NotUnderstood"),
+            ]
+            for (status, body, kind) in fails {
+                answer(status, "", body)
+                assert (try send(e, "urn:GetMeter", request)) is .Err(x) && "$x".contains(kind)
+            }
+        }
+        answer(202, "", "")
+        send_with_header(plain(.V11), "", GetMeter { serial: "H", since: .None }, request)?
+        let text = sent_text(last_request())
+        assert text.contains("<Serial>H</Serial>") && text.contains("<Serial>A-1</Serial>")
+        assert ask(plain(.V11)) is .Err(.NotSoap { .. })
+    }
+}
+
 test "a fault is a fault under any status, content type or version" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         for (status, kind) in [(500u16, "text/xml"), (200, "text/xml"), (400, "text/html"), (503, "")] {
