@@ -135,7 +135,7 @@ Workspace {
 - **Declared faults:** `solomonar.server.refuse_with(.Sender, "..", ParcelRefused { .. })`.
 - **An operation without a reply** returns nothing, and the client gets an empty 202 after that.
 - **Not checked** is what the comments on the fields say, such as a pattern. Your functions have to.
-- The WSDL itself is not served, so give it to your clients some other way.
+- **The WSDL itself** is served at `?wsdl` if you set [`Settings.wsdl`](../../server/README.md#the-wsdl).
 
 ## Stand-ins
 

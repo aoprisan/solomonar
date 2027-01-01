@@ -3,7 +3,7 @@
 A SOAP 1.1 and 1.2 server. It finds the operation, checks the message and writes replies and faults; the
 operations are yours, and may use files, the network or a database.
 
-It is new, and no real client has called it yet. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
+It is new: of clients made by others, only zeep has called it yet. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
 
 Blood cannot fetch it from Git as a dependency, because it depends on the package at the root of this repository. Use it in
 a workspace next to a clone of solomonar, [as shown here](../tools/wsdl2blood/README.md#a-service-of-your-own).
@@ -30,6 +30,24 @@ With a WSDL, [wsdl2blood](../tools/wsdl2blood/README.md#a-service-of-your-own) w
 
 - `call.reply(value, headers)` takes blocks for the reply's Header too, each made with `as_header`.
 - `call.accept()` is for an operation that has no reply: the client gets an empty 202.
+
+## The WSDL
+
+`Settings.wsdl` has the server send it to those who ask for the service's address with `?wsdl`:
+
+```blood
+wsdl: .Some(solomonar.server.Wsdl {
+    file: std.sys.Fs.read("service.wsdl")?,
+    imports: [("types/a.xsd", std.sys.Fs.read("types/a.xsd")?)],
+})
+```
+
+- **Anybody can read it**, as no login protects it. Without the setting nothing is sent.
+- **It is sent as it is.** Put the address that clients are to use in its `soap:address`; the server does not change it.
+- `imports` are the files that it imports with a relative `schemaLocation`, and those that they import, each with its path from
+  where the WSDL is. For a service at `/meters`, `types/a.xsd` is at `/types/a.xsd`, so a proxy has to let that through as well.
+  A path with `..` is refused: put the files at or below the WSDL's place.
+- `bind` fails with `BadWsdl` for a file that is no WSDL 1.1 or schema, so that a wrong one is not published by mistake.
 
 ## Logins
 
@@ -96,6 +114,7 @@ Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and
 | Request | Answer |
 |---|---|
 | another path, or not a POST | 404 or 405, from Blood's HTTP server |
+| a GET with `?wsdl`, if `Settings.wsdl` is set | the WSDL |
 | a body over `Settings.limits.max_bytes` (1 MiB) | 413, from the same |
 | a content type that is not the envelope's | 415 |
 | not well-formed, any DOCTYPE, or not an envelope | fault `Client` or `Sender` |

@@ -9,6 +9,8 @@ pub struct Settings {
     pub port: u16
     /// The one path that the service is at, such as `/meters`.
     pub path: str
+    /// What `?wsdl` after the path gives. Without it that is a 405.
+    pub wsdl: Option<Wsdl> = .None
     /// For HTTPS. Without it, passwords can be read on the way, so that is for loopback, or behind a proxy with TLS.
     pub certificate: Option<Certificate> = .None
     /// How many operations run at the same time.
@@ -40,6 +42,8 @@ pub enum ServeError {
     /// The certificate or key does not parse, the two do not belong together, or it is a certificate
     /// authority's own, as `openssl req -x509` makes unless told otherwise.
     BadCertificate
+    /// `Settings.wsdl` has a file that is no WSDL or schema, or has a DOCTYPE; or a path with `..` or the like, or twice.
+    BadWsdl
     Io { kind: std.sys.IoKind }
 }
 
@@ -63,6 +67,7 @@ pub linear struct Server {
 /// Takes the address. The handle stops the server, from any thread, and has to be released.
 pub fn bind(move settings: Settings) -> (Server, http.ServerHandle) needs { std.sys.Net } fails { ServeError } {
     if !is_plain_path(settings.path) { fail .BadPath }
+    let _ = publish(settings.path, settings.wsdl)?
     if settings.certificate is .Some(c) { tls.ServerIdentity.wipe(move read_identity(c)?) }
     let config = http.Config { max_body: settings.limits.max_bytes, idle_ms: settings.request_ms, read_progress_ms: std.num.min(settings.request_ms, MAX_PAUSE_MS) }
     let (bound, handle) = http.BoundServer.bind(http.ServerConfig {
@@ -84,8 +89,9 @@ pub fn Server.run(move s: Server)
         }
     }
     defer pool.release()
-    let Settings { nonces, wrong_passwords, limits, path, .. } = settings
-    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
+    let Settings { nonces, wrong_passwords, limits, path, wsdl, .. } = settings
+    let files = publish(path, wsdl) ?? []
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path, files), http.WorkerLane.FromPool(pool) } {
         scope {
             let working = fork { pool.run() }
             let failed: Option<ServeError> = try {
@@ -114,8 +120,9 @@ pub fn Server.run_on_signals(move s: Server, signals: std.sys.SignalWatcher)
         }
     }
     defer pool.release()
-    let Settings { nonces, wrong_passwords, limits, path, .. } = settings
-    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path), http.WorkerLane.FromPool(pool) } {
+    let Settings { nonces, wrong_passwords, limits, path, wsdl, .. } = settings
+    let files = publish(path, wsdl) ?? []
+    let failed: Option<ServeError> = provide { Unused, InMemory(nonces), Counted(wrong_passwords), OnWorker(limits), Routes(path, files), http.WorkerLane.FromPool(pool) } {
         scope {
             let working = fork { pool.run() }
             let failed: Option<ServeError> = try {
@@ -213,11 +220,16 @@ priv fn answer(r: Received, limits: solomonar.Limits) -> Reply needs { Operation
     }
 }
 
-/// Only what the route does not take gets to `handle`: a 404 for another path, a 405 for another method.
-priv layer Routes(path: str): http.Exchange {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, path, 1, .Worker {})? }
+/// What gets to `handle` is a GET of a file, or what no route takes: a 404 for another path, a 405 for another method.
+priv layer Routes(path: str, files: Vec<Published>): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post, path, 0, .Worker {})?
+        // HEAD comes with GET.
+        for i in 0..files.len() { b.add(.Get, files[i].path, i.to_u32() + 1)? }
+    }
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(http.unmatched_response(req) ?? http.Response.status(404))
+        if http.unmatched_response(req) is .Some(r) { return .Reply(r) }
+        .Reply(send_file(files, req.route_id().to_u64() - 1, req.query()))
     }
 }
 
