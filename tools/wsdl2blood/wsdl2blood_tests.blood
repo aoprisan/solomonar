@@ -28,6 +28,30 @@ test "the server's code is what is checked in" {
     }
 }
 
+test "the code for handlers is what is checked in" {
+    provide { std.sys.SystemFs } {
+        for name in ["valves", "parcels"] {
+            let path = "fixtures/synthetic/$name.wsdl"
+            let w = std.sys.Fs.read(path)?
+            assert generate(w, read_schemas(path, w)?, "$name.soap", [], .Handlers)? == std.sys.Fs.read_text("tools/$name/soap_tests.blood")?
+        }
+        // Where the WSDL asks a login of every operation, there is none to choose.
+        let path = "fixtures/synthetic/valves.wsdl"
+        let w = std.sys.Fs.read(path)?
+        let all = generate(w, read_schemas(path, w)?, "a", ["SetValve"], .Handlers)?
+        assert all.contains("pub layer Offered: ") && all.contains("login: .Token { kind: .Text } }") && !all.contains("login: login")
+        // Names that the code has itself, and a header called as the field with the reply.
+        let parcels = std.sys.Fs.read_text("fixtures/synthetic/parcels.wsdl")?
+        for (from, to, want) in [
+            ("Session", "Handlers", "pub handlers_type: Option<HandlersType>"), ("Session", "Reply", "pub reply_header: Option<Reply>"),
+            ("Counted", "CountAnswer", "pub struct CountAnswerType {\n    pub reply: CountAnswer\n"), ("operation name=\"Track\"", "operation name=\"Type\"", "fn r#type(call: "),
+        ] {
+            let got = generate(std.bytes.of_str(std.text.replace(parcels, from, to)), [], "a", [], .Handlers)?
+            if !got.contains(want) { std.test.assert_eq_str(got, want, "") }
+        }
+    }
+}
+
 /// The sample of the reply `Ping` when its type has `inside` in it, with these other types in the schema.
 priv fn sample(inside: str, others: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Refused } {
     let w = std.text.replace(meters()?, "<xs:element name=\"Ping\"><xs:complexType/></xs:element>", "$others<xs:element name=\"Ping\"><xs:complexType><xs:sequence>$inside</xs:sequence></xs:complexType></xs:element>")

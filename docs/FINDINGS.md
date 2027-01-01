@@ -431,6 +431,15 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
   `basicConstraints=critical,CA:FALSE`.
 - **A `service` with a `default` still has to be provided** by whoever calls a function that needs it (compiler).
 
+### Code for it from a WSDL
+
+- **`wsdl2blood --handlers` against the client that wsdl2blood writes** (test): `parcels.wsdl` and `valves.wsdl`, with one and
+  several headers, headers in the reply, a declared fault, a one-way operation, and a login from the policy or in a header. The
+  two share their types, so a wrong name in both would go unnoticed.
+- **The example in the README of wsdl2blood** was built as it stands there, in a workspace of its own, and called from Python,
+  which knows nothing of solomonar (run): a good call, a refused one, a wrong password, none, and a request without its fields.
+- **`service` is a word of Blood**, so `valves.service` is no namespace (compiler).
+
 ## The move to Blood 0.0.30
 
 Done on 2027-01-01, from 0.0.28 to 0.0.30 (`#b47e811c`, tag commit `c28f09053cb2`). No code had to change, and all tests pass.

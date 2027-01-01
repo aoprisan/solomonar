@@ -7,6 +7,8 @@
   database, many at once. Logins with HTTP Basic or a UsernameToken, checked by the caller, with each nonce used once; limits; TLS 1.3;
   and a stop that lets running requests end. No real client has called it yet. [readings](examples/readings/README.md) is a
   small program on it.
+- `wsdl2blood --handlers` writes the code for a service of your own on it. Your functions are in
+  a file apart, so the code can be written anew when the WSDL changes.
 
 ## 0.3.0
 

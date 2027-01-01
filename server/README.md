@@ -23,6 +23,11 @@ pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } 
 `bind` takes the address and gives a handle that stops the server; `Server.run` answers until then, and
 `Server.run_on_signals` also stops on SIGTERM and the like. [readings](../examples/readings/README.md) is the complete program.
 
+With a WSDL, [wsdl2blood](../tools/wsdl2blood/README.md#a-service-of-your-own) writes all of this but what the operations do.
+
+- `call.reply(value, headers)` takes blocks for the reply's Header too, each made with `as_header`.
+- `call.accept()` is for an operation that has no reply: the client gets an empty 202.
+
 ## Logins
 
 `Operation.login` says what the operation wants, and a layer of `solomonar.server.Logins` who may come in:

@@ -1,0 +1,95 @@
+/// The other end of the calls for a real service: a function to write for each operation, and the layer that has
+/// `solomonar.server` call them. The functions go in a file of the service's own, so this can be written anew.
+namespace wsdl2blood
+
+/// The parts of the code that have a line or more for each operation.
+priv struct HandlerCode {
+    priv functions: str
+    priv table: str
+    priv arms: str
+    priv structs: str
+    /// Whether there is an operation for which the WSDL asks no login.
+    priv open: bool
+}
+
+priv fn add_handler(mut g: Gen, mut c: HandlerCode, o: Operation, t: OperationTypes) fails { Refused } {
+    let (name, on) = (quoted(o.name)?, snake(o.name)?)
+    let versions = match o.versions { "1.1" => ".V11", "1.2" => ".V12", _ => ".V11, .V12" }
+    let login = if o.login { ".Token { kind: .Text }" } else { "login" }
+    let headers = if t.headers.is_empty() { "" } else { ", headers: [${std.text.join(["solomonar.Message.element<$h>()" for h in t.headers], ", ")}]" }
+    c.table.push("            solomonar.server.Operation { name: $name, request: solomonar.Message.element<${t.request}>(), action: ${quoted(o.action)?}, versions: [$versions], login: $login$headers },\n")
+    c.open = c.open || !o.login
+
+    let (parameter, argument) = match t.headers.len() {
+        0 => ("", "")
+        1 => ("header: ${t.headers[0]}, ", "call.header<${t.headers[0]}>()?, ")
+        _ => {
+            let fields: Vec<str> = []
+            for h in t.headers { fields.push("${snake(h)?}: call.header<$h>()?") }
+            ("headers: ${t.together}, ", "${t.together} { ${std.text.join(fields, ", ")} }, ")
+        }
+    }
+    let asked = "Handlers.$on(call, ${argument}call.read<${t.request}>()?)?"
+    let notes = "    /// `${one_line(o.name)}`, SOAP ${o.versions}.\n"
+    if o.login { notes.push("    /// The WSDL asks for HTTPS and a login: `call.user` is who it is.\n") }
+    if !t.faults.is_empty() { notes.push("    /// Declared faults, for `solomonar.server.refuse_with`: `${std.text.join(t.faults, "`, `")}`.\n") }
+    for n in t.not_faults { notes.push("    /// Declared, but without a type here, is the fault $n\n") }
+    let gives = ""
+    match t.reply {
+        .None => {
+            notes.push("    /// It has no reply. The client hears that the message was taken once this returns.\n")
+            c.arms.push("            $name => {\n                $asked\n                call.accept()\n            }\n")
+        }
+        .Some(reply) => if t.reply_headers.is_empty() {
+            gives = " -> $reply"
+            c.arms.push("            $name => call.reply<$reply>($asked)?\n")
+        } else {
+            let answer = add_answer(mut g, mut c, o, t, reply)?
+            gives = " -> $answer"
+            c.arms.push("            $name => {\n                let answer = $asked\n                call.reply<$reply>(answer.reply, answer.headers()?)?\n            }\n")
+        }
+    }
+    c.functions.push("$notes    fn $on(call: solomonar.server.Call, ${parameter}request: ${t.request})$gives fails { solomonar.server.Refusal }\n")
+}
+
+/// Writes the struct with a reply and its headers.
+priv fn add_answer(mut g: Gen, mut c: HandlerCode, o: Operation, t: OperationTypes, reply: str) -> str fails { Refused } {
+    let at = "operation `${o.name}`"
+    let name = match claim(mut g, "answer ${o.port_type.uri} ${o.port_type.local} ${o.name}", "${pascal(o.name)?}Answer", at)? { .Err(done) => done.name.clone(), .Ok(n) => n.clone() }
+    let (fields, pushes) = ("", "")
+    for h in t.reply_headers {
+        let field = snake(h)?
+        if field == "reply" { field = "reply_header" }
+        fields.push("    pub $field: Option<$h>\n")
+        pushes.push("    if a.$field is .Some(h) { out.push(solomonar.server.as_header<$h>(h)?) }\n")
+    }
+    c.structs.push("\n/// The reply of `${one_line(o.name)}`, and the headers that may go with it.\n@derive(Show)\npub struct $name {\n    pub reply: $reply\n$fields}\n\npriv fn $name.headers(a: $name) -> Vec<solomonar.Fragment> fails { solomonar.server.Refusal } {\n    let out: Vec<solomonar.Fragment> = []\n$pushes    out\n}\n")
+    name
+}
+
+priv fn write_handlers(g: Gen, c: HandlerCode, namespace_name: str) -> str {
+    let (parameter, about) = if c.open {
+        ("(login: solomonar.server.Login)", " `login` is for the operations for which the WSDL\n/// asks none: `.Open` lets everybody use them.")
+    } else { ("", "") }
+    "/// Written by wsdl2blood. Change the WSDL and run it again: what is yours goes in a file of its own, as a layer of `Handlers`.
+namespace $namespace_name
+
+/// What the service does. For a fault, fail with `solomonar.server.refuse` or `refuse_with`.
+pub shareable service Handlers {
+${c.functions}}
+
+/// Has `solomonar.server` call the `Handlers`.$about
+pub layer Offered$parameter: solomonar.server.Operations needs { Handlers } {
+    fn offered() -> Vec<solomonar.server.Operation> {
+        [
+${c.table}        ]
+    }
+
+    fn perform(call: solomonar.server.Call) -> solomonar.server.Done fails { solomonar.server.Refusal } {
+        match call.operation {
+${c.arms}            _ => fail solomonar.server.refuse(.Receiver, \"no such operation\")
+        }
+    }
+}
+${c.structs}${g.out}"
+}

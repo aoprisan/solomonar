@@ -29,7 +29,13 @@ priv struct Operation {
 
 /// Which end of the calls to write.
 @derive(Copy, Eq, Show)
-pub enum Side { Client, Server }
+pub enum Side {
+    Client
+    /// A stand-in on `soapserver`.
+    Server
+    /// For a service on `solomonar.server`.
+    Handlers
+}
 
 /// The parts of a server's code that have a line or more for each operation.
 priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv declared: str, priv reply_headers: str, priv login: bool, priv roots: Vec<str> }
@@ -46,6 +52,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
     let target = root.attr("", "targetNamespace") ?? ""
     let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [], kin: [], needs: [], elements: [] }
     let server = ServerCode { table: "", arms: "", replies: "", declared: "", reply_headers: "", login: false, roots: [] }
+    if side is .Handlers { for name in ["Handlers", "Offered"] { g.named.push(Named { key: "", name: name.clone(), traits: .CopyAndEq, sample: "" }) } }
     if side is .Server { g.named.push(Named { key: "", name: "Standin", traits: .CopyAndEq, sample: "" }) }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
     for s in schemas {
@@ -60,6 +67,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         if !found { fail Refused { why: "no operation `$w`" } }
     }
     let calls = ""
+    let handlers = HandlerCode { functions: "", table: "", arms: "", structs: "", open: false }
     let taken: Vec<str> = []
     for o in operations {
         let asked = wanted.is_empty()
@@ -73,11 +81,13 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
         match side {
             .Client => calls.push(write_call(o, types)?)
             .Server => add_operation(mut server, o, types)?
+            .Handlers => add_handler(mut g, mut handlers, o, types)?
         }
     }
     refuse_endless(g)?
     match side {
         .Client => "/// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.\nnamespace $namespace_name\n$calls${g.out}"
+        .Handlers => write_handlers(g, handlers, namespace_name)
         .Server => { end_samples(mut g)?; write_server(g, server, namespace_name) }
     }
 }
