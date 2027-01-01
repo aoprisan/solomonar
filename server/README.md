@@ -3,8 +3,7 @@
 A SOAP 1.1 and 1.2 server. It finds the operation, checks the message and writes replies and faults; the
 operations are yours, and may use files, the network or a database.
 
-**Not finished.** There is no login, no TLS, and no limit but the size of a message and the number of workers. Keep it on
-loopback until there is. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
+It is new, and no real client has called it yet. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
 
 The operations are a layer of `solomonar.server.Operations`:
 
@@ -21,14 +20,56 @@ pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } 
 }
 ```
 
-`bind` takes the address and gives a handle that stops the server; `Server.run` answers until then.
-[readings](../examples/readings/README.md) is the complete program.
+`bind` takes the address and gives a handle that stops the server; `Server.run` answers until then, and
+`Server.run_on_signals` also stops on SIGTERM and the like. [readings](../examples/readings/README.md) is the complete program.
+
+## Logins
+
+`Operation.login` says what the operation wants, and a layer of `solomonar.server.Logins` who may come in:
+
+```blood
+pub layer UsersFromFile(file: str): solomonar.server.Logins needs { std.sys.Fs } {
+    fn check(attempt: solomonar.server.Attempt) -> bool fails { solomonar.server.Unavailable } { .. }
+}
+```
+
+- `.Basic` is HTTP Basic. `.Token { kind: .Text }` and `.Token { kind: .Digest }` are a WS-Security UsernameToken, with a
+  Timestamp in both directions unless `timestamp` is `false`. `.Open` is none, and `Logins.Nobody` the layer to provide
+  when all are.
+- `attempt.matches(password)` compares with the right password. `attempt.password()` gives the one sent, to compare with a
+  hash; a digest has none, so it needs the passwords themselves kept.
+- `call.user` tells the operation who it is. What that user may do is for the operation to say.
+- **A nonce works once.** It is remembered for ten minutes, longer than any token with it is let in, and then forgotten. The
+  memory is of one run of one server: after a restart, or on a second server, a token can be used again while it is fresh.
+- **A password as text can be sent again by whoever sees it**, as can Basic. Only TLS helps against that.
+- Wrong guesses are not limited. Count them in the layer if that matters.
+- A login in a header of the service's own: name it in `Operation.headers`, read it with `call.header`, check it in the
+  operation.
+
+`Settings.certificate` turns TLS on. It is 1.3 only, and Blood calls it unaudited; without it, put a proxy with TLS in front.
+
+## Limits
+
+All in `Settings`:
+
+| Setting | Default | What happens beyond it |
+|---|---|---|
+| `limits.max_bytes`, one message | 1 MiB | 413 |
+| `workers`, operations at once | 16 | the next wait |
+| `waiting`, requests that wait | 64 | 503 with `Retry-After`, as plain text |
+| `connections` | 1000 | the next is closed without an answer |
+| `request_ms`, for a request to arrive | 30 s, and no pause over 10 s | 408 |
+| `drain_ms`, for answers after a stop | 10 s | the callers are cut off |
+| `nonces` remembered | 100,000 | a fault `Server` or `Receiver` |
+
+Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and 16 MiB for a reply.
 
 ## What to know
 
 - **Operations run on several threads**, 16 unless `Settings.workers` says otherwise. So their layer can need only what is
   `shareable`, which the compiler checks. `sql.Db` is not: open it inside the operation.
-- **A trap in an operation ends the program**, and nothing stops an operation that hangs.
+- **A trap in an operation ends the program**, and nothing stops an operation that hangs: a stop waits for it too. Give what it
+  calls a time limit.
 - **The caller sees all of a `Refusal`.** Put no secret and no detail of the inside in it.
 - **The element in the Body says which operation is meant.** The action has to agree with it: in 1.1 it must be there,
   in 1.2 it may be left out.
@@ -44,6 +85,7 @@ pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } 
 | an unknown element or action, or a request that does not fit its type | fault `Client` or `Sender` |
 | the other SOAP version than the operation's | fault `VersionMismatch`, in the version that it knows |
 | a header that must be understood | fault `MustUnderstand` |
-| more requests than can wait | 503 as plain text, from Blood's HTTP server |
+| no login, or a wrong one, with Basic | 401 |
+| no login, or a wrong, old or repeated one, with a token | fault with a code of WS-Security, such as `FailedAuthentication` |
 
-Faults have the status 500, but 400 for a `Sender` in SOAP 1.2, as the specifications say.
+Faults have the status 500, but 400 for a `Sender` or a login in SOAP 1.2, as the specifications say.

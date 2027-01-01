@@ -1,4 +1,4 @@
-/// One made-up operation, `ReadMeter`: its messages, and the layer that answers it.
+/// One made-up operation, `ReadMeter`: its messages, the layer that answers it, and the one that knows who may ask.
 namespace readings
 
 pub const NS: str = "urn:example:readings"
@@ -27,13 +27,26 @@ impl solomonar.Message for UnknownMeter { fn element() -> solomonar.Name { solom
 /// Reads `file` anew for each request: one meter on a line, its serial number, a space and the value.
 pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } {
     fn offered() -> Vec<solomonar.server.Operation> {
-        [solomonar.server.Operation { name: "ReadMeter", request: solomonar.Message.element<ReadMeter>(), action: ACTION }]
+        [solomonar.server.Operation { name: "ReadMeter", request: solomonar.Message.element<ReadMeter>(), action: ACTION, login: .Basic }]
     }
     fn perform(call: solomonar.server.Call) -> solomonar.server.Done fails { solomonar.server.Refusal } {
         let asked = call.read<ReadMeter>()?
         // Why it cannot be read is for us to know, not for the caller.
         let text = std.sys.Fs.read_text(file) catch { _ => fail solomonar.server.refuse(.Receiver, "the readings are not available") }
         call.reply<ReadMeterResponse>(find(text, asked.serial)?)?
+    }
+}
+
+/// Reads `file` anew for each login: one user on a line, a space and the password. A real service would keep a slow
+/// hash of each password instead, made for passwords, and compare it with `attempt.password()`.
+pub layer UsersFromFile(file: str): solomonar.server.Logins needs { std.sys.Fs } {
+    fn check(attempt: solomonar.server.Attempt) -> bool fails { solomonar.server.Unavailable } {
+        let text = std.sys.Fs.read_text(file) catch { _ => fail solomonar.server.Unavailable {} }
+        for line in text.lines() {
+            let space = line.find(" ") ?? { continue }
+            if line[..space] == attempt.user { return attempt.matches(std.Redacted.new(line[space + 1..].clone())) }
+        }
+        false
     }
 }
 

@@ -16,7 +16,7 @@ priv layer Meeting(both: std.sync.Latch): Operations {
 
 priv layer Loop: http.HostLookup { fn resolve(_host: str) -> Vec<str> { ["127.0.0.1"] } }
 
-priv layer Live = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, std.tasks.PoolTasks, tls.Unaudited, Loop }
+priv layer Live = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Test, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks, tls.Unaudited, Loop }
 
 priv const PLAIN: http.ClientReactorConfig = http.ClientReactorConfig { allow_private_ips: true, allow_http: true }
 
@@ -29,7 +29,7 @@ priv fn echo(port: u16, text: str, path: str = "/echo", limits: solomonar.Limits
 /// Runs `ask` with the port of a server that stops afterwards.
 @inline
 priv fn with_server(move settings: Settings, ask: u16 -> ())
-    needs { Operations, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServeError } {
+    needs { Operations, Logins, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ServeError } {
     let (server, handle) = bind(move settings)?
     defer handle.release()
     let port = handle.port()
@@ -45,7 +45,7 @@ priv fn with_server(move settings: Settings, ask: u16 -> ())
 }
 
 test "operations that wait do not hold each other up" {
-    provide { Live, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(2)) } {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(2)) } {
         with_server(Settings { port: 0, path: "/echo", workers: 3 }) { port =>
             let (one, two) = scope {
                 let other = fork { echo(port, "wait").is_ok() }
@@ -58,7 +58,7 @@ test "operations that wait do not hold each other up" {
 }
 
 test "what HTTP itself refuses" {
-    provide { Live, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(1)) } {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(1)) } {
         with_server(Settings { port: 0, path: "/echo", limits: solomonar.Limits { max_bytes: 5_000 } }) { port =>
             assert echo(port, "a") is .Ok(_)
             for p in ["/", "/echo/", "/other"] { assert echo(port, "a", p) is .Err(.NotSoap { status: 404, .. }) }
@@ -70,7 +70,7 @@ test "what HTTP itself refuses" {
 }
 
 test "settings that cannot be" {
-    provide { Live, Meeting(std.sync.Latch.new(1)) } {
+    provide { Live, Logins.Nobody, Meeting(std.sync.Latch.new(1)) } {
         let refused: Option<ServeError> = try {
             let (server, handle) = bind(Settings { port: 0, path: "echo" })?
             handle.release()
@@ -87,5 +87,157 @@ test "settings that cannot be" {
             } catch { e => .Some(e) }
             assert refused is .Some(.BadWorkers { .. })
         }
+    }
+}
+
+/// Where an operation waits until the test lets it go on.
+priv shareable service Gate {
+    fn pass()
+    fn await_arrival() -> bool
+    fn lift()
+}
+
+priv layer OneGate: Gate {
+    let arrived: std.sync.Latch = std.sync.Latch.new(1)
+    let lifted: std.sync.Latch = std.sync.Latch.new(1)
+    fn pass() {
+        arrived.count_down()
+        let _ = lifted.wait_timeout(std.time.seconds(10))
+    }
+    fn await_arrival() -> bool { arrived.wait_timeout(std.time.seconds(10)) }
+    fn lift() { lifted.count_down() }
+}
+
+priv layer Gated: Operations needs { Gate } {
+    fn offered() -> Vec<Operation> { [Operation { name: "Echo", request: solomonar.Message.element<Echo>() }] }
+    fn perform(call: Call) -> Done fails { Refusal } {
+        let asked = call.read<Echo>()?
+        if asked.text == "wait" { Gate.pass() }
+        call.reply(asked)?
+    }
+}
+
+/// Whether the server soon takes no more connections. It may answer a few more until it notices that it is to stop.
+priv fn is_closed(port: u16) -> bool needs { http.Client, std.sys.Clock, std.sys.Random } {
+    for _ in 0..10_000u64 { if echo(port, "a") is .Err(.Transport { .. }) { return true } }
+    false
+}
+
+test "one request too many, and a stop that waits for the one running" {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), OneGate, Gated } {
+        let (server, handle) = bind(Settings { port: 0, path: "/echo", workers: 1, waiting: 0 })?
+        defer handle.release()
+        let port = handle.port()
+        let asked = scope {
+            let waiting = fork { echo(port, "wait").is_ok() }
+            let asking = fork {
+                assert Gate.await_arrival()
+                assert echo(port, "a") is .Err(.NotSoap { status: 503, .. })
+                handle.shutdown()
+                assert is_closed(port)
+                Gate.lift()
+            }
+            Server.run(move server) catch { _ => assert false }
+            (std.tasks.Task.join(move waiting), std.tasks.Task.join(move asking))
+        }
+        assert asked.0 is .Ok(true) && asked.1 is .Ok(_)
+    }
+}
+
+test "one connection too many" {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), OneGate, Gated } {
+        with_server(Settings { port: 0, path: "/echo", connections: 1 }) { port =>
+            let first = scope {
+                let waiting = fork { echo(port, "wait").is_ok() }
+                assert Gate.await_arrival()
+                assert echo(port, "a") is .Err(.Transport { .. })
+                Gate.lift()
+                std.tasks.Task.join(move waiting)
+            }
+            assert first is .Ok(true)
+        }?
+    }
+}
+
+test "a stop on a signal" {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), OneGate, Gated, std.sys.Signals.Test } {
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = bind(Settings { port: 0, path: "/echo" })?
+        defer handle.release()
+        let port = handle.port()
+        let asked = scope {
+            let asking = fork { echo(port, "wait").is_ok() }
+            let stopping = fork {
+                assert Gate.await_arrival()
+                std.sys.Signals.Test.inject(.Term)
+                assert is_closed(port)
+                Gate.lift()
+            }
+            Server.run_on_signals(move server, signals) catch { _ => assert false }
+            (std.tasks.Task.join(move asking), std.tasks.Task.join(move stopping))
+        }
+        assert asked.0 is .Ok(true) && asked.1 is .Ok(_) && handle.is_done()
+    }
+}
+
+/// Logs in as `Ana` of the other tests, with the client's own headers.
+priv layer Tokens: Operations {
+    fn offered() -> Vec<Operation> {
+        let (text, digest) = (solomonar.Message.element<Echo>(), solomonar.Message.element<Echo>())
+        [
+            Operation { name: "text", request: text, action: "text", login: .Token { kind: .Text } },
+            Operation { name: "digest", request: digest, action: "digest", login: .Token { kind: .Digest } },
+        ]
+    }
+    fn perform(call: Call) -> Done fails { Refusal } { call.reply(Echo { text: "${call.operation} ${call.user ?? ""}" })? }
+}
+
+/// A certificate that lives for a day, from the `openssl` program: a key in the repository would look like a leak.
+priv fn a_certificate() -> Certificate needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let dir = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move dir)
+    // Without the system's settings, which would make it a certificate authority's.
+    let settings = dir.join("openssl.cnf")?
+    std.sys.Fs.write(settings, std.bytes.of_str("[req]\ndistinguished_name=none\n[none]\n"))?
+    let (cert, key) = (dir.join("cert.pem")?, dir.join("key.pem")?)
+    let args: Vec<str> = [
+        "req", "-x509", "-config", settings, "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost", "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", "$key", "-out", "$cert",
+    ]
+    let _ = std.sys.Process.run(std.sys.Command { program: "openssl", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 20_000_000_000 })?
+    let secret = std.sys.Fs.read_text(key)?
+    Certificate { chain: std.sys.Fs.read(cert)?, key: std.Redacted.new(move secret), names: ["localhost"] }
+}
+
+priv fn log_in(port: u16, kind: solomonar.PasswordKind, version: solomonar.SoapVersion, password: str = PASSWORD) -> Result<Echo, solomonar.CallError>
+    needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let auth: solomonar.Auth = .UsernameToken { user: "ana", password: std.Redacted.new(password.clone()), kind, lifetime: .Some(300) }
+    let e = solomonar.Endpoint { url: "https://localhost:$port/echo", version, auth, timeout: http.ClientTimeout { total_ms: 20_000 } }
+    try solomonar.call<Echo, Echo>(e, if kind is .Text { "text" } else { "digest" }, Echo { text: "" })
+}
+
+test "logins with a token over TLS" {
+    provide { Live, Ana, http.Client.Reactor(PLAIN), Tokens } {
+        let own = a_certificate()?
+        std.sys.TlsRoots.Test.set_pem(own.chain)
+        with_server(Settings { port: 0, path: "/echo", certificate: .Some(move own) }) { port =>
+            for v in BOTH {
+                assert log_in(port, .Text, v) is .Ok(x) && x.text == "text ana"
+                assert log_in(port, .Digest, v) is .Ok(x) && x.text == "digest ana"
+                for kind in [solomonar.PasswordKind.Text, .Digest] { assert log_in(port, kind, v, "x") is .Err(.Fault { fault, .. }) && fault.message() == WRONG }
+            }
+            // A client whose random numbers repeat sends the same nonce twice.
+            provide { std.sys.Random.Fixed } { assert log_in(port, .Digest, .V11) is .Ok(_) }
+            provide { std.sys.Random.Fixed } { assert log_in(port, .Digest, .V11) is .Err(.Fault { fault, .. }) && fault.message() == "the Nonce was used before" }
+        }?
+        let bad = Certificate { chain: [], key: std.Redacted.new("x"), names: ["localhost"] }
+        let refused: Option<ServeError> = try {
+            let (server, handle) = bind(Settings { port: 0, path: "/echo", certificate: .Some(move bad) })?
+            handle.release()
+            Server.run(move server)?
+            .None
+        } catch { e => .Some(e) }
+        assert refused == .Some(.BadCertificate)
     }
 }

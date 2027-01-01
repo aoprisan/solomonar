@@ -23,24 +23,44 @@ pub struct Operation {
     /// The SOAPAction, `""` if it has none.
     pub action: str = ""
     pub versions: Vec<solomonar.SoapVersion> = [.V11, .V12]
+    pub login: Login = .Open
+    /// Header blocks of the service's own that a request has to have, such as a login outside WS-Security. Checking what
+    /// is in them is for the operation.
+    pub headers: Vec<solomonar.Name> = []
 }
 
-/// A request that passed all checks of the envelope.
-@derive(Eq, Show)
+/// A request that passed all checks of the envelope, and the login if the operation has one.
 pub struct Call {
     pub operation: str
     pub version: solomonar.SoapVersion
+    /// Who logged in.
+    pub user: Option<str>
+    /// Those that the operation asks for.
+    pub headers: Vec<solomonar.Fragment>
     pub request: solomonar.Fragment
+    /// When it came, if the reply has to have a Timestamp.
+    priv stamp: Option<std.time.Timestamp>
 }
+
+// Without the messages, as a service may have passwords in them.
+impl std.Show for Call { fn show(c: Self, mut s: str) { s.push("Call { operation: ${c.operation}, version: ${c.version}, user: ${c.user} }") } }
 
 /// The request as its type. What does not fit it is the sender's fault, and the reason names the place but not the value.
 pub fn Call.read<T: solomonar.Xml + solomonar.Message>(c: Call) -> T fails { Refusal } {
     solomonar.decode<T>(c.request) catch { e => fail refuse(.Sender, "the request is not as the service describes it: $e") }
 }
 
+/// The header that is a `T`. It has to be one of `Operation.headers`.
+pub fn Call.header<T: solomonar.Xml + solomonar.Message>(c: Call) -> T fails { Refusal } {
+    for h in c.headers {
+        if h.name == solomonar.Message.element<T>() { return solomonar.decode<T>(h) catch { e => fail refuse(.Sender, "a header is not as the service describes it: $e") } }
+    }
+    fail refuse(.Sender, "no ${solomonar.Message.element<T>().local} header")
+}
+
 /// The reply, ready to be sent.
 pub fn Call.reply<T: solomonar.Xml + solomonar.Message>(c: Call, value: T) -> Done fails { Refusal } {
-    let body = solomonar.write_envelope(c.version, { mut _w => }, { mut w => solomonar.encode<T>(value, mut w)? }) catch {
+    let body = solomonar.write_envelope(c.version, { mut w => write_stamp(c.version, c.stamp, mut w)? }, { mut w => solomonar.encode<T>(value, mut w)? }) catch {
         e => fail refuse(.Receiver, "the reply cannot be written: $e")
     }
     Done { body }

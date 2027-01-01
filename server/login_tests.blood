@@ -1,0 +1,220 @@
+/// The logins, against headers written by hand. Nothing here comes from the library's `security.blood`, so that a mistake
+/// there would show.
+namespace solomonar.server
+
+/// 2009-02-13T23:31:30Z
+priv const NOW: i64 = 1_234_567_890
+/// Made up.
+priv const PASSWORD: str = "r&d <\u{219}i>"
+priv const STAMP: str = "<u:Timestamp><u:Created>2009-02-13T23:31:30Z</u:Created><u:Expires>2009-02-13T23:36:30Z</u:Expires></u:Timestamp>"
+priv const TEXT: str = "<UsernameToken><Username>ana</Username><Password>r&amp;d &lt;\u{219}i&gt;</Password></UsernameToken>"
+priv const NONCE: str = "MDEyMzQ1Njc4OWFiY2RlZg=="
+/// From Python: b64encode(sha1(b"0123456789abcdef" + b"2009-02-13T23:31:30Z" + "r&d <și>".encode()).digest())
+priv const DIGEST: str = "IkSf/7aOgO+PLyg7h60IdY7bGow="
+priv const WRONG_TOKEN: str = "500 V11 FailedAuthentication: wrong user name or password"
+
+/// The same element with every login, each under its own action.
+priv layer Guarded: Operations {
+    fn offered() -> Vec<Operation> {
+        let echo = solomonar.Message.element<Echo>()
+        [
+            Operation { name: "basic", request: echo.clone(), action: "basic", login: .Basic },
+            Operation { name: "text", request: echo.clone(), action: "text", login: .Token { kind: .Text } },
+            Operation { name: "digest", request: echo.clone(), action: "digest", login: .Token { kind: .Digest, timestamp: false } },
+            Operation { name: "header", request: echo.clone(), action: "header", headers: [solomonar.Name { uri: N, local: "Seal" }] },
+            Operation { name: "either, open", request: echo.clone(), action: "either" },
+            Operation { name: "either, text", request: echo.clone(), action: "either", login: .Token { kind: .Text } },
+        ]
+    }
+    fn perform(call: Call) -> Done fails { Refusal } {
+        if call.operation == "header" { return call.reply(call.header<Seal>()?)? }
+        if call.read<Echo>()?.text == "refuse" { fail refuse(.Sender, "refused") }
+        call.reply(Echo { text: "${call.operation} ${call.user ?? "nobody"}" })?
+    }
+}
+
+priv struct Seal { text: str }
+impl solomonar.Message for Seal { fn element() -> solomonar.Name { solomonar.Name { uri: N, local: "Seal" } } }
+impl solomonar.Xml for Seal {
+    fn write_xml(x: Self, mut w: solomonar.Writer) fails { solomonar.EncodeError } { w.text(x.text)? }
+    fn read_xml(mut c: solomonar.Cursor) -> Seal fails { solomonar.DecodeError } { Seal { text: c.text()? } }
+}
+
+/// One user; and one whose password nobody can look up.
+priv layer Ana: Logins {
+    fn check(a: Attempt) -> bool fails { Unavailable } {
+        if a.user == "broken" { fail Unavailable {} }
+        a.user == "ana" && a.matches(std.Redacted.new(PASSWORD.clone()))
+    }
+}
+
+priv layer At(second: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: second * 1_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn token(inner: str) -> str { "<Security xmlns=\"${solomonar.WSSE_NS}\" xmlns:u=\"${solomonar.WSU_NS}\" s:mustUnderstand=\"1\">$inner</Security>" }
+
+priv fn digest(password: str, nonce: str = NONCE, created: str = "2009-02-13T23:31:30Z") -> str {
+    "<UsernameToken><Username>ana</Username><Password Type=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">$password</Password><Nonce>$nonce</Nonce><u:Created>$created</u:Created></UsernameToken>"
+}
+
+priv fn asking(action: str, header: str, v: solomonar.SoapVersion = .V11, body: str = ECHO) -> Received { received(v, enveloped(v, body, header), action) }
+
+priv fn replied(r: Received) -> Reply needs { Nonces, std.sys.Clock } { provide { Guarded, Ana } { answer(r, solomonar.Limits {}) } }
+
+/// The status and what was done, or the fault's innermost code and its text.
+priv fn outcome(r: Received) -> str needs { Nonces, std.sys.Clock } {
+    let reply = replied(r)
+    let text = std.text.from_utf8_lossy(reply.body)
+    // Whatever goes wrong, nobody gets to see these.
+    assert !text.contains("\u{219}i") && !text.contains(DIGEST)
+    let e = (try solomonar.read_envelope(reply.body)).ok() ?? { return "${reply.status} ${reply.challenge} ${std.text.trim(text)}" }
+    match e.body {
+        .Content { items } => if (try solomonar.decode<Echo>(items[0])) is .Ok(x) { "${reply.status} ${x.text}" } else { "${reply.status} ${items[0].name.local}" }
+        .Fault { fault } => {
+            let code = if fault.subcodes.is_empty() { fault.code.clone() } else { fault.subcodes[0].clone() }
+            let name = code.name ?? { return "a code without a name" }
+            assert name.uri == (if name.local == "Client" || name.local == "Server" || name.local == "Sender" || name.local == "Receiver" || name.local == "MustUnderstand" { e.version.uri() } else { solomonar.WSSE_NS })
+            "${reply.status} ${short(e.version)} ${name.local}: ${fault.message()}"
+        }
+    }
+}
+
+test "Basic" {
+    provide { InMemory(0), At(NOW) } {
+        // From Python: b64encode("ana:r&d <și>".encode())
+        for value in ["Basic YW5hOnImZCA8yJlpPg==", "basic  YW5hOnImZCA8yJlpPg=="] {
+            for v in BOTH { assert outcome(Received { authorization: .Some(value.clone()), ..asking("basic", "", v) }) == "200 basic ana" }
+        }
+        for value in ["", "Basic", "Basic ", "Basic ?", "Basic YW5h", "Basic YW5hOng=", "Basic OnImZCA8yJlpPg==", "Bearer YW5hOnImZCA8yJlpPg==", "Basic /////w=="] {
+            assert outcome(Received { authorization: .Some(value.clone()), ..asking("basic", "") }) == "401 true wrong user name or password"
+        }
+        assert outcome(asking("basic", "")) == "401 true wrong user name or password"
+        // From Python: b64encode(b"broken:x")
+        assert outcome(Received { authorization: .Some("Basic YnJva2VuOng="), ..asking("basic", "") }) == "500 V11 Server: logins cannot be checked now"
+    }
+}
+
+test "a password as text" {
+    provide { InMemory(10), At(NOW) } {
+        // Twice, since it has no nonce.
+        for v in [solomonar.SoapVersion.V11, .V11, .V12] { assert outcome(asking("text", token("$STAMP$TEXT"), v)) == "200 text ana" }
+        for (from, to) in [("ana", "eva"), ("r&amp;d", "r"), ("r&amp;d &lt;\u{219}i&gt;", "")] {
+            assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, from, to)}"))) == WRONG_TOKEN
+        }
+        assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, "ana", "eva")}"), .V12)) == "400 V12 FailedAuthentication: wrong user name or password"
+        assert outcome(asking("text", token("$STAMP${std.text.replace(TEXT, "ana", "broken")}"))) == "500 V11 Server: logins cannot be checked now"
+        for (inner, why) in [(TEXT, "no Timestamp"), (STAMP, "no UsernameToken"), ("$STAMP${std.text.replace(TEXT, "<Username>", "<Username>ana</Username><Username>")}", "more than one Username in UsernameToken")] {
+            assert outcome(asking("text", token(inner))) == "500 V11 InvalidSecurity: $why"
+        }
+        for inner in ["$STAMP$TEXT$TEXT", "$STAMP$STAMP$TEXT", "$STAMP$TEXT<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>", "$STAMP${digest(DIGEST)}"] {
+            assert outcome(asking("text", token(inner))).starts_with("500 V11 UnsupportedSecurityToken: ")
+        }
+        assert outcome(asking("text", "")) == "500 V11 InvalidSecurity: one Security header is needed, not 0"
+        assert outcome(asking("text", "${token("$STAMP$TEXT")}${token("$STAMP$TEXT")}")) == "500 V11 InvalidSecurity: one Security header is needed, not 2"
+    }
+}
+
+test "a password as a digest works once" {
+    provide { InMemory(10), At(NOW) } {
+        // A request that is refused does not use up its nonce.
+        assert outcome(asking("digest", token(std.text.replace(digest(DIGEST), "ana", "eva")))) == WRONG_TOKEN
+        for wrong in [digest(DIGEST, "MDEyMzQ1Njc4OWFiY2RlZw=="), digest(DIGEST, NONCE, "2009-02-13T23:31:31Z"), digest("AAAA"), digest("")] {
+            assert outcome(asking("digest", token(wrong))) == WRONG_TOKEN
+        }
+        assert outcome(asking("digest", token(digest(DIGEST)))) == "200 digest ana"
+        let again = "500 V11 FailedAuthentication: the Nonce was used before"
+        for nonce in [NONCE, " $NONCE\n"] { assert outcome(asking("digest", token(digest(DIGEST, nonce)))) == again }
+        assert outcome(asking("digest", token("$STAMP$TEXT"))).starts_with("500 V11 UnsupportedSecurityToken: ")
+        for nonce in ["?", "", std.enc.base64_str(std.bytes.of_str("x".repeat(129)), .Standard)] {
+            assert outcome(asking("digest", token(digest(DIGEST, nonce)))).starts_with("500 V11 InvalidSecurity: ")
+        }
+    }
+}
+
+test "a nonce cannot be renewed by moving its end into the time" {
+    provide { InMemory(10), At(NOW) } {
+        // From Python, for the nonce b"0123456789abcde " and then the same bytes cut in another place.
+        let d = "unktsqNXU+fvE+hl9+DZP4IjUsA="
+        assert outcome(asking("digest", token(digest(d, "MDEyMzQ1Njc4OWFiY2RlIA==")))) == "200 digest ana"
+        assert outcome(asking("digest", token(digest(d, "MDEyMzQ1Njc4OWFiY2Rl", " 2009-02-13T23:31:30Z")))) == "500 V11 InvalidSecurity: spaces around the time in Created"
+    }
+}
+
+test "times" {
+    let old = "500 V11 MessageExpired: the Timestamp is not of now"
+    for (s, want) in [(-300i64, "200 text ana"), (-301i64, old.clone()), (299i64, "200 text ana"), (300i64, old)] {
+        provide { InMemory(10), At(NOW + s) } { assert outcome(asking("text", token("$STAMP$TEXT"))) == want }
+    }
+    let late = "500 V11 MessageExpired: the UsernameToken is not of now"
+    for (s, want) in [(-300i64, "200 digest ana"), (-301i64, late.clone()), (300i64, "200 digest ana"), (301i64, late)] {
+        provide { InMemory(10), At(NOW + s) } { assert outcome(asking("digest", token(digest(DIGEST)))) == want }
+    }
+    provide { InMemory(10), At(NOW) } {
+        for (from, to, why) in [("30Z", "30", "Created names no time zone, or a year far away"), ("2009-02-13T23:36", "2009-02-13T23:30", "the Timestamp expires before it was made"), ("2009-02-13T23:36:30Z", "soon", "Expires is not a time")] {
+            assert outcome(asking("text", token("${std.text.replace(STAMP, from, to)}$TEXT"))) == "500 V11 InvalidSecurity: $why"
+        }
+    }
+}
+
+test "a nonce is forgotten when its token is too old, and not before" {
+    let m = empty_memory(2)
+    assert take_once(mut m, "a", 1000) is .First && take_once(mut m, "a", 1600) is .Again
+    assert take_once(mut m, "b", 1600) is .First && take_once(mut m, "c", 1600) is .NoRoom
+    assert take_once(mut m, "c", 1601) is .First && m.seen.len() == 2 && m.order.len() == 2
+    assert take_once(mut m, "b", 2200) is .Again && take_once(mut m, "a", 2202) is .First && m.seen.len() == 1
+    // The longest that a token is let in: made 300 s ahead of our clock, and 300 s old by then.
+    provide { InMemory(1), At(NOW) } {
+        assert outcome(asking("digest", token(digest(DIGEST)))) == "200 digest ana"
+        assert outcome(asking("digest", token(digest("8K9tj5nvGIwDjeT9AcR/ydiT85s=", "MDEyMzQ1Njc4OWFiY2Q=")))) == "500 V11 Server: too many logins"
+    }
+}
+
+test "a Timestamp in the reply if the policy has one" {
+    provide { InMemory(10), At(NOW) } {
+        for v in BOTH {
+            for body in [ECHO, "<Echo xmlns=\"$N\"><Text>refuse</Text></Echo>"] {
+                let e = solomonar.read_envelope(replied(asking("text", token("$STAMP$TEXT"), v, body)).body)?
+                assert e.headers.len() == 1 && e.headers[0].must_understand && e.headers[0].block.name == security()
+                assert e.headers[0].block.texts()? == ["2009-02-13T23:31:30Z", "2009-02-13T23:36:30Z"]
+            }
+            assert solomonar.read_envelope(replied(asking("digest", token(digest(DIGEST, if v is .V11 { NONCE } else { "x" })), v)).body)?.headers.is_empty()
+        }
+    }
+}
+
+test "the service's own header, and operations that differ in their login" {
+    provide { InMemory(10), At(NOW) } {
+        assert outcome(asking("header", "<Seal xmlns=\"$N\" s:mustUnderstand=\"1\">red</Seal>")) == "200 Seal"
+        assert outcome(asking("header", "")) == "500 V11 Client: no Seal header"
+        assert outcome(asking("header", "<Seal xmlns=\"$N\"><a/></Seal>")).starts_with("500 V11 Client: a header is not as the service describes it: ")
+        assert outcome(asking("either", "")) == "200 either, open nobody"
+        assert outcome(asking("either", token("$STAMP$TEXT"))) == "200 either, text ana"
+        assert outcome(asking("either", token("$STAMP${std.text.replace(TEXT, "ana", "eva")}"))) == WRONG_TOKEN
+        // An operation without a login does not pretend to have checked one.
+        assert outcome(asking("header", token("$STAMP$TEXT"))) == "500 V11 MustUnderstand: a header is not understood"
+    }
+}
+
+test "what is shown has no secret in it" {
+    let a = Attempt.with_password("ana", std.Redacted.new(PASSWORD.clone()))
+    assert "$a" == "Attempt { user: ana }" && a.password() is .Some(p) && p.expose() == PASSWORD
+    let c = Call { operation: "o", version: .V11, user: .Some("ana"), headers: [], request: solomonar.Fragment { name: security(), xml: "secret" }, stamp: .None }
+    assert !"$c".contains("secret") && "$c".contains("ana")
+    let s = Settings { port: 1, path: "/", certificate: .Some(Certificate { chain: [], key: std.Redacted.new("secret"), names: [] }) }
+    assert s.certificate is .Some(own) && !"${own.key}".contains("secret")
+}
+
+test "nobody gets in without the password" {
+    verify.property(seed: 2, trials: 3000) { mut t =>
+        let digested = t.draw<bool>()
+        let header = std.bytes.of_str(if digested { token(digest("AkSf/7aOgO+PLyg7h60IdY7bGow=")) } else { token("$STAMP${std.text.replace(TEXT, "r&amp;d", "s&amp;d")}") })
+        for _ in 0..t.uint_span(0, 3) { header[t.uint_span(0, header.len() - 1)] = b"<>\"'&;= :/s\x00\xff\xc3"[t.uint_span(0, 13)] }
+        provide { InMemory(10), At(NOW) } {
+            !outcome(asking(if digested { "digest" } else { "text" }, std.text.from_utf8_lossy(header))).starts_with("200")
+        }
+    }
+}
