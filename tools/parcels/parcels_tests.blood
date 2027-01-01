@@ -31,6 +31,38 @@ test "choices in a reply keep their order" {
     assert parcel("id=\"X\"", weight, "<Inner/>") == .Err(.Missing { path: "Parcel/Inner/(Box|Empty)", found: .None })
 }
 
+priv fn ask<S: soapserver.Service>(s: S, path: str, body: str) -> soapserver.Reply {
+    let memory = soapserver.Memory.new()
+    let r = soapserver.Request { path: path.clone(), headers: [("content-type", "application/soap+xml; action=\"urn:example:Send\"")], body: std.bytes.of_str("<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\"><e:Body>$body</e:Body></e:Envelope>") }
+    soapserver.answer(s, r, std.time.Timestamp { ns: 0 }, mut memory)
+}
+
+/// Like the stand-in, but refuses.
+@derive(Copy)
+priv struct Refusing {}
+impl soapserver.Service for Refusing {
+    fn operations(_: Refusing, path: str) -> Vec<soapserver.Operation> { soapserver.Service.operations(Standin {}, path) }
+    fn reply(_: Refusing, _: str, _: Option<solomonar.Fragment>, _: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        fail soapserver.refuse("too <heavy>", ParcelRefused { reason: "9 kg", allowed: .None })
+    }
+}
+
+priv fn refused(reply: soapserver.Reply) -> Option<client.ParcelRefused> {
+    let e = solomonar.read_envelope(reply.body) ?? { return .None }
+    match e.body { .Fault { fault } => fault.detail_as<client.ParcelRefused>() ?? .None, .Content { .. } => .None }
+}
+
+test "a declared fault" {
+    let sample = ask(Standin {}, "/x/fault", "<SendParcel xmlns=\"urn:example:parcels\"/>")
+    assert sample.status == 400 && refused(sample) is .None
+    let request = "<SendParcel $NAMES><a:Address><a:Street/><a:Town/></a:Address><Weight unit=\"g\">1</Weight><LockerId>1</LockerId></SendParcel>"
+    let asked = ask(Standin {}, "/x/fault", request)
+    assert asked.status == 500 && refused(asked) is .Some(r) && r.reason == "Reason" && r.allowed is .Some(w) && w.unit == .Kg
+    let own = ask(Refusing {}, "/x", request)
+    assert own.status == 400 && refused(own) is .Some(r) && r.reason == "9 kg" && r.allowed is .None
+    assert std.text.from_utf8_lossy(own.body).contains("too &lt;heavy&gt;")
+}
+
 test "and in a request" {
     let address = client.Address { street: "S", town: "T", country: .None, checked: .Some(true) }
     let request = client.SendParcel {
@@ -44,8 +76,6 @@ test "and in a request" {
     for part in ["password=\"hunter2\" xml:lang=\"ro\">", "checked=\"true\"><Street>S</Street><Town>T</Town></Address>", "<Weight unit=\"kg\">2</Weight>", "<LockerId>12</LockerId></SendParcel>"] {
         if !text.contains(part) { std.test.assert_eq_str(text, part, "") }
     }
-    let memory = soapserver.Memory.new()
-    let r = soapserver.Request { path: "/x", headers: [("content-type", "application/soap+xml; action=\"urn:example:Send\"")], body: std.bytes.of_str("<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\"><e:Body>$text</e:Body></e:Envelope>") }
-    let reply = soapserver.answer(Standin {}, r, std.time.Timestamp { ns: 0 }, mut memory)
+    let reply = ask(Standin {}, "/x", text)
     assert reply.status == 200 && std.text.from_utf8_lossy(reply.body).contains("<Weight unit=\"kg\" value=\"1\">1.5</Weight>")
 }

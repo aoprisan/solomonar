@@ -314,6 +314,15 @@ its stand-in were valid by libxml2. The code for WSDLs read before is the same t
 **How it was checked:** the made-up parcels got three choices. libxml2 found requests and replies valid.
 Not checked: a real service with one.
 
+## Choices made for declared faults
+
+- **A type, not an error of its own.** A server may always give another fault, so `call` still fails with
+  `CallError.Fault`, and `detail_as` gives `.None` if the detail has no such entry.
+- **A detail that does not fit its type is an error**, not `.None`: it says what is wrong, and the fault is still there.
+- **A declared fault that cannot be written is left out** with a comment, as its operation works without it.
+
+Not checked: a real service with declared faults.
+
 ## Keeping what may be anything
 
 `Unread` dropped the content, and with it, for example, the errors that a service lists in an untyped element. A

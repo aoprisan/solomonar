@@ -36,6 +36,8 @@ pub trait Service {
     fn operations(s: Self, path: str) -> Vec<Operation>
     /// The reply to `body` as one element. `header` is the one that the operation asks for.
     fn reply(s: Self, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { Refusal }
+    /// The detail of a fault that the operation declares, for the behaviour `fault`; `""` for none.
+    fn declared(_: Self, _: str) -> str fails { Refusal } { "" }
 }
 
 pub struct Operation {
@@ -61,6 +63,16 @@ pub enum Login {
 pub enum Refusal {
     Sender { why: str }
     Receiver { why: str }
+    /// A fault that the operation declares. `detail` is XML.
+    Declared { why: str, detail: str }
+}
+
+/// A declared fault with this in its detail.
+pub fn refuse<T: solomonar.Xml + solomonar.Message>(why: str, move detail: T) -> Refusal {
+    match (try write<T>(.Ok(move detail))) {
+        .Ok(xml) => .Declared { why: why.clone(), detail: xml }
+        .Err(e) => e
+    }
 }
 
 /// A request or header as its type.
@@ -126,8 +138,13 @@ pub fn answer<S: Service>(s: S, r: Request, now: std.time.Timestamp, mut memory:
     let body = s.reply(o.name, header, items[0]) catch {
         Refusal.Sender { why } => return fault(v, .Client, why)
         Refusal.Receiver { why } => return fault(v, .Server, why)
+        Refusal.Declared { why, detail } => return fault(v, .Client, why, detail)
     }
     let steps = std.text.split(r.path, "/")
+    if steps[steps.len() - 1] == "fault" {
+        let detail = s.declared(o.name) catch { e => return fault(v, .Server, "the detail cannot be written: $e") }
+        return fault(v, .Server, "asked to fail: <${o.name}>", detail)
+    }
     behave(steps[steps.len() - 1], o, v, body, now)
 }
 
@@ -151,7 +168,6 @@ priv fn block(e: solomonar.Envelope, name: solomonar.Name) -> Option<solomonar.F
 priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, body: str, now: std.time.Timestamp) -> Reply {
     let ok = soap(v, 200, envelope(v, header_of(o.login is .Token { .. }, now), body))
     match behaviour {
-        "fault" => fault(v, .Server, "asked to fail: <${o.name}>")
         "html" => Reply { status: 503, content_type: "text/html", body: std.bytes.of_str("<!DOCTYPE html><html><body>Down for repairs</body></html>") }
         "error-status" => Reply { status: 500, ..ok }
         "other-version" => {
@@ -191,12 +207,12 @@ pub fn escaped(text: str) -> str { std.text.replace(std.text.replace(std.text.re
 
 priv enum Blame { Client, Server, MustUnderstand, VersionMismatch, Security { code: str } }
 
-priv fn fault(v: solomonar.SoapVersion, blame: Blame, why: str) -> Reply {
+priv fn fault(v: solomonar.SoapVersion, blame: Blame, why: str, detail: str = "") -> Reply {
     let w = "xmlns:w=\"${solomonar.WSSE_NS}\""
     let body = match v {
         .V11 => {
             let code = match blame { .Client => "soap:Client", .Server => "soap:Server", .MustUnderstand => "soap:MustUnderstand", .VersionMismatch => "soap:VersionMismatch", .Security { code } => "w:$code" }
-            "<faultcode $w>$code</faultcode><faultstring>${escaped(why)}</faultstring>"
+            "<faultcode $w>$code</faultcode><faultstring>${escaped(why)}</faultstring>${if detail == "" { "" } else { "<detail>$detail</detail>" }}"
         }
         .V12 => {
             let (code, more) = match blame {
@@ -206,7 +222,7 @@ priv fn fault(v: solomonar.SoapVersion, blame: Blame, why: str) -> Reply {
                 .VersionMismatch => ("VersionMismatch", "")
                 .Security { code } => ("Sender", "<soap:Subcode><soap:Value $w>w:$code</soap:Value></soap:Subcode>")
             }
-            "<soap:Code><soap:Value>soap:$code</soap:Value>$more</soap:Code><soap:Reason><soap:Text xml:lang=\"en\">${escaped(why)}</soap:Text></soap:Reason>"
+            "<soap:Code><soap:Value>soap:$code</soap:Value>$more</soap:Code><soap:Reason><soap:Text xml:lang=\"en\">${escaped(why)}</soap:Text></soap:Reason>${if detail == "" { "" } else { "<soap:Detail>$detail</soap:Detail>" }}"
         }
     }
     // SOAP 1.1 has one status for every fault.

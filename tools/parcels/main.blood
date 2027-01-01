@@ -1,10 +1,12 @@
 /// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
 /// else. To refuse a request, answer `.Err(.Sender { why: ".." })`.
+/// For a declared fault, answer `.Err(soapserver.refuse("..", ..))` with its type.
 ///
 /// Usage: PORT [CERTIFICATE KEY]
 namespace parcels
 
 /// `SendParcel`, SOAP 1.2.
+/// Declared faults, for `solomonar.Fault.detail_as`: `ParcelRefused`.
 priv fn on_send_parcel(_request: SendParcel) -> Result<Parcel, soapserver.Refusal> { try Parcel.sample() }
 
 @derive(Copy)
@@ -23,12 +25,26 @@ impl soapserver.Service for Standin {
             _ => fail .Receiver { why: "no such operation" }
         }
     }
+
+    fn declared(_: Standin, operation: str) -> str fails { soapserver.Refusal } {
+        match operation {
+            "SendParcel" => soapserver.write<ParcelRefused>(try ParcelRefused.sample())?
+            _ => ""
+        }
+    }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {
         std.sys.Stdio.eprintln(soapserver.run(Standin {}, std.os.args()))
         1
+    }
+}
+
+priv fn ParcelRefused.sample() -> ParcelRefused fails { soapserver.Refusal } {
+    ParcelRefused {
+        reason: "Reason",
+        allowed: .Some(Weight.sample()?),
     }
 }
 
@@ -166,4 +182,15 @@ pub struct Parcel {
 
 impl solomonar.Message for Parcel {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Parcel" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct ParcelRefused {
+    @solomonar.Xml(name: "Reason") pub reason: str
+    @solomonar.Xml(name: "Allowed") pub allowed: Option<Weight>
+}
+
+impl solomonar.Message for ParcelRefused {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "ParcelRefused" } }
 }

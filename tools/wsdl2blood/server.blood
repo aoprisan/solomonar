@@ -11,7 +11,11 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
     let on = "on_${snake(o.name)?}"
     let (parameter, argument) = if t.header is .Some(head) { ("_header: $head, ", "soapserver.read_header<$head>(header)?, ") } else { ("", "") }
     c.arms.push("            $name => soapserver.write($on(${argument}soapserver.read<${t.request}>(body)?))?\n")
-    c.replies.push("\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\npriv fn $on(${parameter}_request: ${t.request}) -> Result<${t.reply}, soapserver.Refusal> { ${sample_call(t.reply)} }\n")
+    c.replies.push("\n/// `${one_line(o.name)}`, SOAP ${o.versions}.\n${fault_notes(t)}priv fn $on(${parameter}_request: ${t.request}) -> Result<${t.reply}, soapserver.Refusal> { ${sample_call(t.reply)} }\n")
+    if !t.faults.is_empty() {
+        c.declared.push("            $name => soapserver.write<${t.faults[0]}>(${sample_call(t.faults[0])})?\n")
+        c.roots.push(t.faults[0].clone())
+    }
     c.login = c.login || o.login
     c.roots.push(t.reply.clone())
 }
@@ -19,10 +23,16 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
 priv fn write_server(g: Gen, c: ServerCode, namespace_name: str) -> str {
     let login = if c.login { "\n/// What a caller has to log in with. Made up: change it, but not to a password in use anywhere.\npriv fn login() -> soapserver.Login { .Token { user: \"user\", password: \"password\" } }\n" } else { "" }
     let failing = failing(g)
-    let replies = c.replies.clone()
-    for r in c.roots { replies = std.text.replace(replies, sample_call(r), if failing.contains(r) { "try $r.sample()" } else { ".Ok($r.sample())" }) }
+    let (replies, declared) = (c.replies.clone(), c.declared.clone())
+    for r in c.roots {
+        let made = if failing.contains(r) { "try $r.sample()" } else { ".Ok($r.sample())" }
+        replies = std.text.replace(replies, sample_call(r), made)
+        declared = std.text.replace(declared, sample_call(r), made)
+    }
+    if declared != "" { declared = "\n    fn declared(_: Standin, operation: str) -> str fails { soapserver.Refusal } {\n        match operation {\n$declared            _ => \"\"\n        }\n    }\n" }
+    let how = if declared == "" { "" } else { "\n/// For a declared fault, answer `.Err(soapserver.refuse(\"..\", ..))` with its type." }
     "/// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
-/// else. To refuse a request, answer `.Err(.Sender { why: \"..\" })`.
+/// else. To refuse a request, answer `.Err(.Sender { why: \"..\" })`.$how
 ///
 /// Usage: PORT [CERTIFICATE KEY]
 namespace $namespace_name
@@ -41,7 +51,7 @@ ${c.table}        ]
 ${c.arms}            _ => fail .Receiver { why: \"no such operation\" }
         }
     }
-}
+$declared}
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited } {

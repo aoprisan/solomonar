@@ -29,7 +29,7 @@ password as text or as a digest. A nonce works once. After a UsernameToken the r
 | Behaviour | What comes back |
 |---|---|
 | `ok` | the reply |
-| `fault` | a server fault |
+| `fault` | a server fault, with the first declared one in its detail if the service says how |
 | `html` | an error page under status 503 |
 | `error-status` | the reply, under status 500 |
 | `other-version` | the reply, in the other SOAP version |
