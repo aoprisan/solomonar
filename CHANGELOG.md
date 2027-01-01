@@ -5,6 +5,8 @@
 - The MIT licence.
 - `@solomonar.Xml(text: true)`, for an element that has text and attributes.
 - `@derive(solomonar.Choice)`, for one of several elements (`xs:choice`), which wsdl2blood reads too.
+- `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
+  wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
 - wsdl2blood reads attributes, text with attributes, references to elements, groups, and more of the types that are
   text, such as `xs:time`.

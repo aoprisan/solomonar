@@ -204,12 +204,13 @@ test "what a schema refers to keeps the namespace of its own schema" {
     }
 }
 
-test "what may be anything is marked as not read" {
+test "what may be anything is a fragment" {
     provide { std.sys.SystemFs } {
         let zone = "<xs:complexType name=\"Zone\"><xs:sequence><xs:any minOccurs=\"0\" maxOccurs=\"unbounded\" namespace=\"##local\" processContents=\"skip\"/></xs:sequence><xs:attribute ref=\"m:Kind\"/></xs:complexType>"
         let got = sample("<xs:element name=\"zone\" type=\"m:Zone\" nillable=\"true\"/><xs:element name=\"more\" type=\"xs:anyType\" minOccurs=\"0\" maxOccurs=\"unbounded\"/>", zone)?
-        assert got.contains("    /// Not checked: what is in it, which is not read.\n    @solomonar.Xml(name: \"zone\") pub zone: solomonar.Nillable<solomonar.Unread>\n") && got.contains("pub more: Vec<solomonar.Unread>")
-        assert got.contains("        zone: .Value(solomonar.Unread {}),\n        more: [solomonar.Unread {}],\n")
+        assert got.contains("    /// Not checked: what is in it, which may be anything.\n    @solomonar.Xml(name: \"zone\") pub zone: solomonar.Nillable<solomonar.Fragment>\n") && got.contains("pub more: Vec<solomonar.Fragment>")
+        let any = "solomonar.Fragment { name: solomonar.Name { uri: \"\", local: \"any\" }, xml: \"<any/>\" }"
+        assert got.contains("        zone: .Value($any),\n        more: [$any],\n")
         // One that has to be there, or has company, is not known.
         for (from, to) in [(" minOccurs=\"0\"", ""), ("<xs:any ", "<xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/><xs:any ")] {
             let got = sample("<xs:element name=\"zone\" type=\"m:Zone\"/>", std.text.replace(zone, from, to)) catch { Refused { why } => why.clone(), _ => ? }

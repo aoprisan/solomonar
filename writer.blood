@@ -9,6 +9,8 @@ pub enum EncodeError {
     Text { at: u64 }
     /// A date that does not exist or has no four-digit year.
     Date
+    /// A `Fragment` whose text is not XML, or that means something else by the prefix of the element it is to be.
+    Fragment
 }
 
 /// Calls out of order (an attribute after content, an `end` too many) and names that are not XML
@@ -119,6 +121,30 @@ priv fn Writer.declare(mut w: Writer, prefix: str, uri: str) {
     xml.escape_attr(mut w.out, uri)
     w.out.push_byte('"')
     w.bindings.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
+}
+
+/// Those of `wanted` that are prefixes and mean something else here.
+priv fn missing_prefixes(w: Writer, wanted: [Binding]) -> Vec<Binding> { [Binding { prefix: b.prefix.clone(), uri: b.uri.clone() } for b in wanted if b.prefix != "" && b.prefix != "xml" && w.binding_of(b.prefix) != b.uri] }
+
+/// `Writer.start` for an element that also has to declare `wanted`. One of these can hide the prefix that its own
+/// name would get, so they count before that is chosen.
+priv fn start_declaring(mut w: Writer, wanted: [Binding], uri: str, local: str) {
+    let new = missing_prefixes(w, wanted)
+    let outer = w.bindings.len()
+    for b in new { w.bindings.push(Binding { prefix: b.prefix.clone(), uri: b.uri.clone() }) }
+    let found = w.find_prefix(uri)
+    w.bindings.truncate(outer)
+    w.open_tag(found.clone() ?? "", local)
+    for b in new { w.declare(b.prefix, b.uri) }
+    if found is .None { w.declare("", uri) }
+}
+
+/// Declares `wanted` on the element just opened. Fails if that would change the element's own name.
+priv fn declare_all(mut w: Writer, wanted: [Binding]) fails { EncodeError } {
+    for b in missing_prefixes(w, wanted) {
+        if w.open[w.open.len() - 1].qualified.starts_with("${b.prefix}:") { fail EncodeError.Fragment }
+        w.declare(b.prefix, b.uri)
+    }
 }
 
 /// What `prefix` means here; `""` when it is unbound, which no real prefix can be bound to.
