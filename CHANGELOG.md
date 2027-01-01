@@ -1,36 +1,62 @@
 # Changes
 
-## Unreleased
+## 0.3.0
 
-- The MIT licence.
+Reads much more of what real schemas use, and fixes a password that could show in an error.
+
+**Fixed since 0.2.0**
+
+- A `std.Redacted<str>` in an attribute could show in an error, when a reply repeats it. It is hidden now, as in an
+  element.
+
+**What may need a change in your code**
+
+- `EncodeError` has a new case, `Fragment`, and `CallError` has a new one, `BadHeader`.
+- In `soapserver`, `Operation.header` and the parameter `header` of `Service.reply` are now lists, called `headers`.
+- Code that `wsdl2blood` writes anew can differ: what may be anything is a `Fragment`, where it was an `Unread`, and a
+  field of a type that others extend is an enum.
+
+**Library**
+
 - `@solomonar.Xml(text: true)`, for an element that has text and attributes.
-- `@derive(solomonar.Choice)`, for one of several elements (`xs:choice`), which wsdl2blood reads too.
+- `@derive(solomonar.Choice)`, for one of several elements (`xs:choice`).
+- `@derive(solomonar.Xml)` on an enum, for types that take the place of the one they extend (`xsi:type`).
+- `@solomonar.Xml(any_order: true)` reads elements in any order (`xs:all`).
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
-  wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
-- A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
-- Types that take the place of the one they extend (`xsi:type`): an enum with `@derive(solomonar.Xml)` whose variants are
-  the types. `wsdl2blood` writes one where a schema allows it, which changes the field's type, and reads abstract types.
-- `wsdl2blood --server`: a sample reply ends where a list must have one of its own type in it. It overflowed the stack.
-- `wsdl2blood` refuses a type that has to contain itself, where it wrote code that could not compile.
+  `Unread` stays, for what is to be dropped.
+- `@solomonar.Xml(rest: true)` keeps the elements after the known ones (`xs:any`).
+- `Fault.detail_as<T>()` reads an entry of a fault's detail.
+- `send` and `send_with_header`, for operations without a reply.
 - Several SOAP headers in a request: a struct whose `Message.element` has the name `""` is sent as its fields.
-- `call_for_headers` gives the headers of the reply too. `wsdl2blood` and `soapserver` know both. In `soapserver`,
-  `Operation.header` and the parameter `header` of `Service.reply` are now lists, called `headers`.
-- `wsdl2blood` reads `xs:list`, `xs:union`, enumerations of other things than strings, elements that have to be there
-  more than once, and defaults of elements, and says in comments what the code does not check.
-- Replies and WSDL files in ISO-8859-1, ISO-8859-2, windows-1250 and windows-1252 are read. `to_utf8` does it, and
-  leaves alone what contradicts its own name.
-- `Endpoint.headers`, for HTTP headers of the caller's own, such as a gateway's key. `CallError` has a new case,
-  `BadHeader`.
-- `@solomonar.Xml(rest: true)` keeps the elements after the known ones. wsdl2blood writes it for an `xs:any`, and reads
-  `anyAttribute` and the `DataSet` of .NET.
-- `@solomonar.Xml(any_order: true)` reads elements in any order, and wsdl2blood writes it for `xs:all`.
-- `send` and `send_with_header`, for operations without a reply. wsdl2blood writes them, and stand-ins answer with a 202.
-- `Fault.detail_as<T>()` reads an entry of a fault's detail, and wsdl2blood writes the types for declared faults.
-  Stand-ins answer them with `soapserver.refuse`.
-- `wsdl2blood --list` shows which operations of a WSDL it can write, and why not the others. One that it cannot no longer
-  stands in the way of those that are named.
-- wsdl2blood reads attributes, text with attributes, references to elements, groups, and more of the types that are
-  text, such as `xs:time`.
+  `call_for_headers` gives the headers of the reply too.
+- `Endpoint.headers`, for HTTP headers of the caller's own, such as a gateway's key.
+- Replies in ISO-8859-1, ISO-8859-2, windows-1250 and windows-1252 are read. `to_utf8` does it, and leaves alone what
+  contradicts its own name.
+
+**wsdl2blood**
+
+- It writes code for all of the above but the HTTP headers, and reads WSDL files in those encodings.
+- `--list` shows which operations of a WSDL it can write, and why not the others. One that it cannot no longer stands
+  in the way of those that are named.
+- It reads attributes, references to elements, groups, abstract types, `xs:list`, `xs:union`, `anyAttribute`, the
+  `DataSet` of .NET, enumerations of other things than strings, elements that have to be there more than once, defaults
+  of elements, and more of the types that are text, such as `xs:time`. Comments say what the code does not check.
+- It refuses a type that has to contain itself, or an attribute twice, where it wrote code that could not compile.
+- `--server`: a sample reply ends where a list must have one of its own type in it. It overflowed the stack.
+
+**soapserver**
+
+- It knows several headers, answers one-way operations with a 202, and gives typed faults with `soapserver.refuse`.
+
+**Not done or not known**
+
+- None of what is new has met a real service, and no real service with a login has been called. Logins are checked by
+  our own server, and WSS4J accepts them.
+- TLS 1.3 only, without client certificates, and Blood calls its own TLS unaudited. For TLS 1.2, or not to rely on it,
+  put a proxy on the same machine, as [numbers](examples/numbers/README.md) does.
+- rpc/encoded, MTOM, signatures, encryption and WS-Addressing are not supported.
+
+solomonar is now under the MIT licence.
 
 ## 0.2.0
 
