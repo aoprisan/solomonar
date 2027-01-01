@@ -42,7 +42,9 @@ in replies, `all`, `any`, `anyAttribute`, attributes with a namespace by `form`,
 of elements, one-way calls, and any other WS-Policy
 or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
-- Declared faults are not turned into types. `Fault.detail` has their XML.
+- **Declared faults** become types, named above the function. `fault.detail_as<ParcelRefused>()` reads one. It is an
+  `Option`, as a server can always give another fault. A fault that cannot be written does not stand in the way of its
+  operation; the comment says why.
 - A server may not keep to its own schema. Loosen the type by hand when a reply shows it.
 
 ## Stand-ins

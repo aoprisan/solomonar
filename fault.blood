@@ -67,6 +67,15 @@ pub fn Fault.kind(f: Fault) -> FaultKind {
 /// The first reason given, for a log line or an error message.
 pub fn Fault.message(f: Fault) -> str { if f.reasons.is_empty() { "" } else { f.reasons[0].text.clone() } }
 
+/// The entry of `detail` that is a `T`, such as a type that wsdl2blood wrote for a declared fault. `.None` when there
+/// is no such entry, as a server may always give another fault than it declares.
+pub fn Fault.detail_as<T: Xml + Message>(f: Fault) -> Option<T> fails { DecodeError } {
+    let .Some(detail) = f.detail else { return .None }
+    let e = detail.open() catch { error => fail .Xml { error } }
+    for entry in e.children { if entry.name == Message.element<T>() { return .Some(decode<T>(entry)?) } }
+    .None
+}
+
 priv const FAULT: str = "Envelope/Body/Fault"
 
 priv fn read_fault(f: Fragment, version: SoapVersion) -> Fault fails { EnvelopeError } {

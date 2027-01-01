@@ -31,7 +31,7 @@ priv struct Operation {
 pub enum Side { Client, Server }
 
 /// The parts of a server's code that have a line or more for each operation.
-priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv login: bool, priv roots: Vec<str> }
+priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv declared: str, priv login: bool, priv roots: Vec<str> }
 
 /// The Blood source for `wsdl` and the schema files it needs, in the namespace `namespace_name`. `wanted` names the operations to write;
 /// none means all.
@@ -44,7 +44,7 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
     if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
     let target = root.attr("", "targetNamespace") ?? ""
     let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [] }
-    let server = ServerCode { table: "", arms: "", replies: "", login: false, roots: [] }
+    let server = ServerCode { table: "", arms: "", replies: "", declared: "", login: false, roots: [] }
     if side is .Server { g.named.push(Named { key: "", name: "Standin", traits: .CopyAndEq, sample: "" }) }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
     for s in schemas {
@@ -233,7 +233,8 @@ priv fn read_bound(mut o: Operation, e: solomonar.Element, style: str) fails { R
 }
 
 /// The names of an operation's types, now in `g`.
-priv struct OperationTypes { priv request: str, priv reply: str, priv header: Option<str> }
+/// `not_faults` says of declared faults why they have no type: that is no reason to refuse the operation.
+priv struct OperationTypes { priv request: str, priv reply: str, priv header: Option<str>, priv faults: Vec<str>, priv not_faults: Vec<str> }
 
 priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Operation) -> OperationTypes fails { Refused } {
     let at = "operation `${o.name}`"
@@ -244,9 +245,30 @@ priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Ope
         let request = message_type(mut g, root, target, e, "input", at)?
         let reply = message_type(mut g, root, target, e, "output", at)?
         let header: Option<str> = if o.header is .Some((name, part)) { .Some(header_type(mut g, root, target, name, part, at)?) } else { .None }
-        return OperationTypes { request, reply, header }
+        let types = OperationTypes { request, reply, header, faults: [], not_faults: [] }
+        for fault in children(e, "fault") {
+            // A type given up half way leaves nothing behind.
+            let before = g.clone()
+            let found = (try element_type(mut g, root, target, fault, "fault", at))
+            match found {
+                .Ok(name) => if !types.faults.contains(name) { types.faults.push(name.clone()) }
+                .Err(refused) => {
+                    g = move before
+                    types.not_faults.push("`${one_line(open(fault)?.attr("", "name") ?? "")}`: ${one_line(std.text.replace(refused.why, "$at: ", ""))}")
+                }
+            }
+        }
+        return types
     }
     fail Refused { why: "$at: its port type does not have it" }
+}
+
+/// What to say of the declared faults above an operation's function.
+priv fn fault_notes(t: OperationTypes) -> str {
+    let out = ""
+    if !t.faults.is_empty() { out.push("/// Declared faults, for `solomonar.Fault.detail_as`: `${std.text.join(t.faults, "`, `")}`.\n") }
+    for n in t.not_faults { out.push("/// Declared, but without a type here, is the fault $n\n") }
+    out
 }
 
 priv fn write_call(o: Operation, t: OperationTypes) -> str fails { Refused } {
@@ -254,6 +276,7 @@ priv fn write_call(o: Operation, t: OperationTypes) -> str fails { Refused } {
     if o.login {
         doc.push("/// The service asks for HTTPS and a login: set `auth` to a `.UsernameToken` with `kind: .Text` and a\n/// `lifetime`.\n")
     }
+    doc.push(fault_notes(t))
     let action = quoted(o.action)?
     let (parameter, call) = if t.header is .Some(head) {
         ("header: $head, ", "call_with_header<$head, ${t.request}, ${t.reply}>(endpoint, $action, header, request)")
@@ -272,7 +295,12 @@ priv fn named_child(root: solomonar.Element, target: str, kind: str, name: solom
 priv fn message_type(mut g: Gen, root: solomonar.Element, target: str, operation: solomonar.Element, side: str, at: str) -> str fails { Refused } {
     let sides = children(operation, side)
     if sides.len() != 1 { fail Refused { why: "$at: it has no $side, and one-way calls are not supported" } }
-    let name = resolve(sides[0], open(sides[0])?.attr("", "message") ?? "", at)?
+    element_type(mut g, root, target, sides[0], side, at)?
+}
+
+/// The type of the one element in the message of `f`, an input, output or fault.
+priv fn element_type(mut g: Gen, root: solomonar.Element, target: str, f: solomonar.Fragment, side: str, at: str) -> str fails { Refused } {
+    let name = resolve(f, open(f)?.attr("", "message") ?? "", at)?
     let message = open(named_child(root, target, "message", name, at)?)?
     let parts = children(message, "part")
     if parts.len() != 1 { fail Refused { why: "$at: its $side has ${parts.len()} parts, not one" } }

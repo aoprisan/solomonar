@@ -41,6 +41,9 @@
           <xs:attribute ref="xml:lang"/>
         </xs:complexType>
       </xs:element>
+      <xs:element name="ParcelRefused">
+        <xs:complexType><xs:sequence><xs:element name="Reason" type="xs:string"/><xs:element name="Allowed" type="p:Weight" minOccurs="0"/></xs:sequence></xs:complexType>
+      </xs:element>
       <xs:element name="Parcel">
         <xs:complexType>
           <xs:complexContent><xs:extension base="p:Thing">
@@ -59,14 +62,15 @@
   </wsdl:types>
   <wsdl:message name="SendIn"><wsdl:part name="p" element="p:SendParcel"/></wsdl:message>
   <wsdl:message name="SendOut"><wsdl:part name="p" element="p:Parcel"/></wsdl:message>
+  <wsdl:message name="Refused"><wsdl:part name="detail" element="p:ParcelRefused"/></wsdl:message>
   <wsdl:portType name="Parcels">
-    <wsdl:operation name="SendParcel"><wsdl:input message="p:SendIn"/><wsdl:output message="p:SendOut"/></wsdl:operation>
+    <wsdl:operation name="SendParcel"><wsdl:input message="p:SendIn"/><wsdl:output message="p:SendOut"/><wsdl:fault name="Refused" message="p:Refused"/></wsdl:operation>
   </wsdl:portType>
   <wsdl:binding name="Parcels" type="p:Parcels">
     <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
     <wsdl:operation name="SendParcel">
       <soap:operation soapAction="urn:example:Send"/>
-      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output>
+      <wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output><wsdl:fault name="Refused"><soap:fault name="Refused" use="literal"/></wsdl:fault>
     </wsdl:operation>
   </wsdl:binding>
 </wsdl:definitions>

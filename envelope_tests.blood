@@ -218,3 +218,25 @@ test "a chain of subcodes ends somewhere" {
     for _ in 0..17 { chain.push("</e:Subcode>") }
     assert body_error(.V12, "<e:Body><e:Fault><e:Code><e:Value>e:Sender</e:Value>$chain</e:Code></e:Fault></e:Body>") is .UnexpectedElement { .. }
 }
+
+@derive(Copy, Eq, Show, Xml)
+@Xml(ns: "urn:f")
+priv struct Full { left: u32 }
+impl Message for Full { fn element() -> Name { Name { uri: "urn:f", local: "Full" } } }
+
+priv fn with_detail(version: SoapVersion, detail: str) -> Fault {
+    let (f, tag) = match version {
+        .V11 => ("<faultcode>x</faultcode><faultstring>s</faultstring>", "detail")
+        .V12 => ("<e:Code><e:Value>e:Sender</e:Value></e:Code><e:Reason><e:Text xml:lang=\"en\">s</e:Text></e:Reason>", "e:Detail")
+    }
+    let inside = if detail == "" { "" } else { "<$tag>$detail</$tag>" }
+    fault_of(read_envelope(env(version, "<e:Body><e:Fault xmlns:f=\"urn:f\">$f$inside</e:Fault></e:Body>")) ?? { assert false; return with_detail(version, "") })
+}
+
+test "an entry of the detail as its type" {
+    for v in [SoapVersion.V11, .V12] {
+        assert with_detail(v, "<Full xmlns=\"urn:other\"/><f:Full><f:left>3</f:left></f:Full><f:Full/>").detail_as<Full>()? == .Some(Full { left: 3 })
+        assert with_detail(v, "").detail_as<Full>()? is .None && with_detail(v, "<f:Empty/>").detail_as<Full>()? is .None && with_detail(v, "only text").detail_as<Full>()? is .None
+        assert (try with_detail(v, "<f:Full><f:left>x</f:left></f:Full>").detail_as<Full>()) is .Err(.BadValue { path, .. }) && path == "Full/left"
+    }
+}

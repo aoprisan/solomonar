@@ -337,6 +337,23 @@ test "the sample of a choice ends if it can" {
     }
 }
 
+test "declared faults are types, and one that cannot be is only left out" {
+    provide { std.sys.SystemFs } {
+        let w = meters()?
+        let plain = generate(std.bytes.of_str(w), [], "a", ["Ping"])?
+        let faults = "<wsdl:fault name=\"A\" message=\"w:ReadOut\"/><wsdl:fault name=\"B\" message=\"w:ReadOut\"/><wsdl:fault name=\"C&#10;c\" message=\"w:Gone\"/>"
+        let with = std.text.replace(w, "<wsdl:output message=\"w:PingBoth\"/>", "<wsdl:output message=\"w:PingBoth\"/>$faults")
+        assert with != w
+        let got = generate(std.bytes.of_str(with), [], "a", ["Ping"])?
+        assert got.contains("/// Declared faults, for `solomonar.Fault.detail_as`: `Reading`.\n/// Declared, but without a type here, is the fault `C c`: ")
+        assert got.contains("pub struct Reading {")
+        // What the type of `A` needs cannot be written: nothing of it is left.
+        let bad = generate(std.bytes.of_str(std.text.replace(with, DAY, "name=\"Day\" type=\"xs:QName\"")), [], "a", ["Ping"])?
+        assert bad.contains("is the fault `A`: Reading") && bad.contains("is the fault `B`: ") && !bad.contains("Reading {") && !bad.contains("detail_as")
+        assert [l.clone() for l in bad.lines() if !l.starts_with("/// Declared")] == [l.clone() for l in plain.lines()]
+    }
+}
+
 test "bindings that disagree on a login or a header are refused" {
     provide { std.sys.SystemFs } {
         let v = std.sys.Fs.read_text("fixtures/synthetic/valves.wsdl")?

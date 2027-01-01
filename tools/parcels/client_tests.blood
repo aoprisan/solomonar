@@ -2,6 +2,7 @@
 namespace parcels.client
 
 /// `SendParcel`, SOAP 1.2.
+/// Declared faults, for `solomonar.Fault.detail_as`: `ParcelRefused`.
 pub fn send_parcel(endpoint: solomonar.Endpoint, request: SendParcel) -> Parcel
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
     solomonar.call<SendParcel, Parcel>(endpoint, "urn:example:Send", request)?
@@ -110,4 +111,15 @@ pub struct Parcel {
 
 impl solomonar.Message for Parcel {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Parcel" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct ParcelRefused {
+    @solomonar.Xml(name: "Reason") pub reason: str
+    @solomonar.Xml(name: "Allowed") pub allowed: Option<Weight>
+}
+
+impl solomonar.Message for ParcelRefused {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "ParcelRefused" } }
 }
