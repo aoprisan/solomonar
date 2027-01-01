@@ -123,6 +123,13 @@ priv fn Writer.declare(mut w: Writer, prefix: str, uri: str) {
     w.bindings.push(Binding { prefix: prefix.clone(), uri: uri.clone() })
 }
 
+/// Says with `xsi:type` which type the element just opened has.
+priv fn write_type(mut w: Writer, uri: str, local: str) fails { EncodeError } {
+    let prefix = w.find_attr_prefix(uri) ?? w.fresh_prefix()
+    if w.binding_of(prefix) != uri { w.declare(prefix, uri) }
+    w.attr(XSI_NS, "type", "$prefix:$local")?
+}
+
 /// Those of `wanted` that are prefixes and mean something else here.
 priv fn missing_prefixes(w: Writer, wanted: [Binding]) -> Vec<Binding> { [Binding { prefix: b.prefix.clone(), uri: b.uri.clone() } for b in wanted if b.prefix != "" && b.prefix != "xml" && w.binding_of(b.prefix) != b.uri] }
 

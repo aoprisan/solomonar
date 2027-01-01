@@ -20,6 +20,16 @@
 ///
 ///     @derive(solomonar.Scalar, solomonar.Xml)
 ///     pub enum Match { @solomonar.Scalar(text: "1") Valid, @solomonar.Scalar(text: "2") Invalid }
+///
+/// Where a type that extends the one of the schema may take its place, and say so with `xsi:type`, is an enum of these
+/// types. The one without `xsi:type` is `declared`; there is none if the schema's type is abstract.
+///
+///     @derive(solomonar.Xml)
+///     @solomonar.Xml(ns: "urn:example:meters")
+///     pub enum AnyMeter {
+///         @solomonar.Xml(name: "Meter", declared: true) Meter { value: Meter }
+///         @solomonar.Xml(name: "GasMeter") GasMeter { value: GasMeter }
+///     }
 namespace solomonar
 
 /// The keys of `@solomonar.Xml(..)`.
@@ -39,6 +49,8 @@ pub struct XmlAttrs {
     pub rest: bool = false
     /// On the struct: its elements may come in any order, as in an `xs:all`. They are written in the order of the fields.
     pub any_order: bool = false
+    /// On a variant: the type that is meant where there is no `xsi:type`.
+    pub declared: bool = false
 }
 
 /// The keys of `@solomonar.Choice(..)`.
@@ -185,6 +197,7 @@ priv fn derive_read(mut b: std.meta.Builder, target: std.meta.Def, parts: [Part]
 pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
         let b = std.meta.builder(s)
+        if std.meta.def_info(s, s.target).shape is .Enum { variants, .. } && !variants.is_empty() && !variants[0].fields.is_empty() { return derive_types(s)? }
         if std.meta.def_info(s, s.target).shape is .Enum { .. } {
             // Only to refuse the enums that are no enumeration.
             let _ = plan_values(s, false)?
@@ -209,6 +222,79 @@ pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
         std.meta.Refused { field, reason } => .Refuse { field, reason }
     }
 }
+
+/// `derive_xml` for an enum of types that say with `xsi:type` which one they are.
+@budget(max_steps: 4000000)
+priv fn derive_types(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "solomonar.Xml")?
+    let .Enum { linear: false, variants } = std.meta.def_info(s, s.target).shape else { fail refuse("", "`solomonar.Xml` is derived for plain enums") }
+    let header = std.meta.def_attrs(s, s.target)
+    for key in ["name", "declared", "attr", "text", "choice", "rest", "any_order"] { if std.meta.has_attr(header, key)? { fail refuse("", "`$key` does not belong on an enum of types") } }
+    let ns = std.meta.attr_str(header, "ns", "")?
+    let b = std.meta.builder(s)
+    let (p0, w) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let writes: Vec<std.meta.MatchArm> = []
+    let names: Vec<(str, str)> = []
+    let declared: i64 = -1
+    for v in variants {
+        if v.fields.len() != 1 { fail refuse(v.name, "a variant has one field, its type") }
+        for key in ["attr", "text", "choice", "rest", "any_order"] { if std.meta.has_attr(v.attrs, key)? { fail refuse(v.name, "`$key` does not belong on a type") } }
+        let local = std.meta.attr_str(v.attrs, "name", v.name)?
+        if !is_ncname(local) { fail refuse(v.name, "`$local` is not an XML name") }
+        let uri = std.meta.attr_str(v.attrs, "ns", ns)?
+        // `xsi:type` is a name with a prefix, and no prefix means no namespace.
+        if uri == "" { fail refuse(v.name, "say which namespace the type is in: `@solomonar.Xml(ns: \"...\")`") }
+        for (u, l) in names { if u == uri && l == local { fail refuse(v.name, "`$local` is there twice") } }
+        let plain = std.meta.attr_bool(v.attrs, "declared")?
+        if plain {
+            if declared >= 0 { fail refuse(v.name, "only one type can be the declared one") }
+            declared = names.len().to_i64()
+        }
+        names.push((uri.clone(), local.clone()))
+        let value = std.meta.local(mut b, "of_${v.fields[0].name}")
+        let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "of_", v.fields)
+        let typed = if plain { "" } else { local.clone() }
+        writes.push(std.meta.arm(mut b, pat, quote { derive_write_type::<$(v.fields[0].ty)>(mut $w, $uri, $typed, $value)? }))
+    }
+    let all = std.text.join([l.clone() for (_, l) in names], "|")
+    let read: std.meta.Expr = quote { derive_no_type($p0, $all)? }
+    for i in 0..variants.len() {
+        let at = variants.len() - 1 - i
+        let v = variants[at]
+        let (uri, local) = names[at].clone()
+        let plain = declared == at.to_i64()
+        let value: std.meta.Expr = quote { derive_read_type::<$(v.fields[0].ty)>(mut $p0)? }
+        let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: v.fields[0].name.clone(), value }]
+        let made = if v.positional { std.meta.positional_variant(mut b, s.target, v.name, inits) } else { std.meta.push_expr(mut b, .EnumInit { ty: s.target, type_args: [], variant: v.name.clone(), fields: inits }) }
+        read = quote { if derive_is_type($p0, $uri, $local, $plain) { $made } else { $read } }
+    }
+    let write: std.meta.Expr = quote { match $p0 { ..$writes } }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "write_xml", overflow: .Default, body: write },
+        std.meta.ImplFn { name: "read_xml", overflow: .Default, body: read },
+    ])
+}
+
+/// Names the type with `xsi:type`, unless it is the declared one, whose `local` is `""` here.
+priv fn derive_write_type<T: Xml>(mut w: Writer, uri: str, local: str, x: T) fails { EncodeError } {
+    if local != "" { write_type(mut w, uri, local)? }
+    T.write_xml(x, mut w)?
+}
+
+priv fn derive_read_type<T: Xml>(mut c: Cursor) -> T fails { DecodeError } { T.read_xml(mut c)? }
+
+priv fn derive_is_type(c: Cursor, uri: str, local: str, declared: bool) -> bool {
+    for a in c.levels[c.levels.len() - 1].attrs {
+        if !a.name.is_named(XSI_NS, "type") { continue }
+        let name = std.text.trim(a.value)
+        let colon = std.text.find(name, ":") ?? { return name == local && c.r.resolve_prefix("") == .Some(uri.clone()) }
+        return colon > 0 && name[colon + 1..] == local && c.r.resolve_prefix(name[..colon]) == .Some(uri.clone())
+    }
+    declared
+}
+
+/// The type is none of `names`, or it is not said.
+priv fn derive_no_type<T>(c: Cursor, names: str) -> T fails { DecodeError } { fail .BadValue { path: path_to(c, "@type"), expected: names.clone() } }
 
 @budget(max_steps: 4000000)
 pub fn derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan {

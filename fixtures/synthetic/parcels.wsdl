@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made up: attributes, text with attributes, references, groups, choices, and the less common rules for texts. -->
+<!-- Made up: attributes, text with attributes, references, groups, choices, types
+     that stand for others, and the less common rules for texts. -->
 <wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap12/"
     xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parcels" xmlns:a="urn:example:addresses" targetNamespace="urn:example:parcels">
   <wsdl:types>
@@ -53,8 +54,11 @@
           <xs:anyAttribute processContents="lax"/>
         </xs:complexType>
       </xs:element>
-      <xs:element name="Count"><xs:complexType/></xs:element>
-      <xs:element name="Counted"><xs:complexType><xs:sequence><xs:element name="Total" type="xs:int"/></xs:sequence></xs:complexType></xs:element>
+      <xs:complexType name="Stop" abstract="true"><xs:sequence><xs:element name="Day" type="xs:date"/></xs:sequence></xs:complexType>
+      <xs:complexType name="Depot"><xs:complexContent><xs:extension base="p:Stop"><xs:sequence><xs:element name="Bay" type="xs:int"/><xs:element name="Next" type="p:Stop" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>
+      <xs:complexType name="CoolDepot"><xs:complexContent><xs:extension base="p:Depot"><xs:sequence><xs:element name="Degrees" type="xs:decimal"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>
+      <xs:element name="Count"><xs:complexType><xs:sequence><xs:element name="At" type="p:Depot" minOccurs="0"/></xs:sequence></xs:complexType></xs:element>
+      <xs:element name="Counted"><xs:complexType><xs:sequence><xs:element name="Total" type="xs:int"/><xs:element name="Stop" type="p:Stop" minOccurs="0" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>
       <xs:element name="Session"><xs:complexType><xs:sequence><xs:element name="Key" type="xs:string"/></xs:sequence><xs:attribute name="until" type="xs:date"/></xs:complexType></xs:element>
       <xs:element name="Track" type="p:Box"/>
       <xs:element name="ParcelRefused">

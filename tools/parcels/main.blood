@@ -6,7 +6,7 @@
 namespace parcels
 
 /// `Count`, SOAP 1.2.
-priv fn on_count(_headers: CountHeaders, _request: Count) -> Result<Counted, soapserver.Refusal> { .Ok(Counted.sample()) }
+priv fn on_count(_headers: CountHeaders, _request: Count) -> Result<Counted, soapserver.Refusal> { try Counted.sample() }
 
 /// `Track`, SOAP 1.2.
 /// It has no reply.
@@ -66,9 +66,10 @@ priv fn Session.sample() -> Session fails { soapserver.Refusal } {
     }
 }
 
-priv fn Counted.sample() -> Counted {
+priv fn Counted.sample() -> Counted fails { soapserver.Refusal } {
     Counted {
         total: 1,
+        stop: [AnyStop.sample()?],
     }
 }
 
@@ -93,6 +94,8 @@ priv fn Parcel.sample() -> Parcel fails { soapserver.Refusal } {
         sent: .Some(soapserver.value("2026-12-31")?),
     }
 }
+
+priv fn AnyStop.sample() -> AnyStop fails { soapserver.Refusal } { .CoolDepot(CoolDepot.sample()?) }
 
 priv fn Weight.sample() -> Weight fails { soapserver.Refusal } {
     Weight {
@@ -122,18 +125,61 @@ priv fn Plan.sample() -> Plan fails { soapserver.Refusal } {
     }
 }
 
-@derive(Copy, Eq, Show, solomonar.Xml)
+priv fn CoolDepot.sample() -> CoolDepot fails { soapserver.Refusal } {
+    CoolDepot {
+        day: soapserver.value("2026-12-31")?,
+        bay: 1,
+        next: .None,
+        degrees: soapserver.value("1.5")?,
+    }
+}
+
+@derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
-pub struct Count {}
+pub struct CoolDepot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+    @solomonar.Xml(name: "Degrees") pub degrees: decimal.Decimal
+}
+
+/// A `Stop`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyStop {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels") Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Depot {
+    @solomonar.Xml(name: "Day") pub day: solomonar.Date
+    @solomonar.Xml(name: "Bay") pub bay: i32
+    @solomonar.Xml(name: "Next") pub next: Option<AnyStop>
+}
+
+/// A `Depot`, or a type that extends it, as `xsi:type` says.
+@derive(Eq, Show, solomonar.Xml)
+pub enum AnyDepot {
+    @solomonar.Xml(name: "Depot", ns: "urn:example:parcels", declared: true) Depot { value: Depot }
+    @solomonar.Xml(name: "CoolDepot", ns: "urn:example:parcels") CoolDepot { value: CoolDepot }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Count {
+    @solomonar.Xml(name: "At") pub at: Option<AnyDepot>
+}
 
 impl solomonar.Message for Count {
     fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Count" } }
 }
 
-@derive(Copy, Eq, Show, solomonar.Xml)
+@derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "urn:example:parcels")
 pub struct Counted {
     @solomonar.Xml(name: "Total") pub total: i32
+    @solomonar.Xml(name: "Stop") pub stop: Vec<AnyStop>
 }
 
 impl solomonar.Message for Counted {

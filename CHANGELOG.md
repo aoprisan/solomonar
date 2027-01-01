@@ -8,6 +8,8 @@
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
   wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- Types that take the place of the one they extend (`xsi:type`): an enum with `@derive(solomonar.Xml)` whose variants are
+  the types. `wsdl2blood` writes one where a schema allows it, which changes the field's type, and reads abstract types.
 - Several SOAP headers in a request: a struct whose `Message.element` has the name `""` is sent as its fields.
 - `call_for_headers` gives the headers of the reply too. `wsdl2blood` and `soapserver` know both. In `soapserver`,
   `Operation.header` and the parameter `header` of `Service.reply` are now lists, called `headers`.

@@ -26,8 +26,9 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
 - **Schemas in other files** are read when the import is a relative path to an `.xsd`. Nothing is fetched.
 - **Passwords:** a text named like one is a `std.Redacted<str>`, which is not printed. A type with one inside
   has no `==`.
-- **Extended types:** a struct has the fields of the types that its own extends, first. Where a service sends such a
-  type in place of the one that the WSDL names (`xsi:type`), what it adds is an error.
+- **Extended types:** a struct has the fields of the types that its own extends, first. Where others extend the type of
+  an element, they may take its place and say so with `xsi:type`. The field is an enum then, such as `AnyStop`, with a
+  variant for each that is not abstract. One that cannot be written is left out, and the comment says why.
 - **Anything at all:** an `xs:anyType`, or a type that is only an optional `xs:any`, such as .NET's time zones, is a
   `solomonar.Fragment`: the element as it came. `open()` gives its children, and `texts()` all the text in it, which is
   often enough to read the errors that a service found.
