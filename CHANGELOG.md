@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- `solomonar.server` sends no Content-Type with the empty 202 for an operation without a reply. With one, the WCF client of .NET
+  failed there, though the operation was done.
+- The server was tried with the WCF client of .NET 10, and nothing else had to change: [what was tried](docs/FINDINGS.md#logins-limits-and-a-stop).
+
 ## 0.4.1
 
 Lets Java clients read the faults of `solomonar.server` in SOAP 1.2. The client and wsdl2blood are the same.

@@ -186,8 +186,8 @@ priv layer OnWorker(limits: solomonar.Limits): http.WorkerHandler needs { Operat
             body: req.body_bytes().to_vec(),
         }
         let Reply { status, content_type, body, challenge, retry_s } = answer(received, limits)
-        let bare = http.Response.bytes(status, move body)
-        let response = if content_type == "" { bare } else { bare.with_content_type(content_type) }
+        // Without a body there is no Content-Type either: .NET looks for an envelope wherever there is one.
+        let response = if content_type == "" { http.Response.empty(status) } else { http.Response.bytes(status, move body).with_content_type(content_type) }
         .Reply(if challenge { response.with_header("WWW-Authenticate", "Basic realm=\"soap\", charset=\"UTF-8\"") }
             else if retry_s > 0 { response.with_header("Retry-After", "$retry_s") }
             else { response })

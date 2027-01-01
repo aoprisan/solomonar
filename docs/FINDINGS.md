@@ -421,7 +421,7 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
 - **With Basic, over HTTP and over TLS 1.3** (run): 32 connections with 100 requests each, every fourth with a wrong password:
   2400 answers and 800 times 401, in 0.6 s both times. Users and readings came from files.
 - **UsernameToken** (test): text and digest from our own client over TLS, in both versions, and messages written by hand
-  with a digest from Python. For other clients, see zeep and CXF below.
+  with a digest from Python. For other clients, see zeep, CXF and .NET below.
 - **A digest does not say where the nonce ends**, since it is made of nonce, time and password joined. A nonce that ends in a
   space could give it to the time, and a caught message would pass again as new. So no spaces are let in around the time
   (test). Nonces are compared as bytes, as base64 can spell one in several ways.
@@ -446,9 +446,19 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
   - In SOAP 1.2 with Basic, and with a digest by WSS4J: headers both ways, `xsi:type`, a one-way operation, a request of 200 kB
     in chunks, and a declared fault as its own exception. The same digest message sent again was refused.
   - 1600 calls from 32 threads were all answered right. After 20 wrong passwords came the 429.
-  - **It does not read a fault with status 400**, which SOAP 1.2 has for the sender's mistakes, unless a property says so. The
-    client of WCF does not either, by its source; it was not run. So every fault has 500 now, and CXF reads them all.
+  - **It does not read a fault with status 400**, which SOAP 1.2 has for the sender's mistakes, unless a property says so. Nor
+    does .NET. So every fault has 500 now, and CXF reads them all.
   - SAML libraries were left out, as they are not on Maven Central.
+- **The WCF client of .NET 10** (run): `System.ServiceModel.Http` 10.1.0, with classes that `dotnet-svcutil` 8.0.0 made from
+  `?wsdl`, and the services of the test with CXF.
+  - Over TLS 1.3, `dotnet-svcutil` made the binding from the policy in the WSDL. The caller sets only the name and password.
+  - SOAP 1.2 worked with Basic, and with a UsernameToken over TLS. For both the binding was written by hand, as that WSDL asks no login.
+    Headers both ways, `xsi:type`, 200 kB and a declared fault as its own exception came out right, and so did 1600 calls from
+    32 threads. After 20 wrong passwords came the 429.
+  - **It read no fault with status 400**: the server of v0.4.0 gave it `(400) Bad Request` and no reason.
+  - **A 202 must have no Content-Type.** With one, even if its length is 0, WCF looks for an envelope and fails, though the
+    operation was done. `http.Response.bytes` sets `application/octet-stream`; `http.Response.empty` sets none.
+  - It has no login with a digest, so that was not tried.
 - **A route for GET in Blood's router takes HEAD too**, and a second one for HEAD with the same id is a conflict (run).
 
 ### Code for it from a WSDL

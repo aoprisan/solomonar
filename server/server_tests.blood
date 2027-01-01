@@ -10,7 +10,7 @@ priv layer Meeting(both: std.sync.Latch): Operations {
             both.count_down()
             if !both.wait_timeout(std.time.seconds(10)) { fail refuse(.Receiver, "alone") }
         }
-        call.reply(asked)?
+        if asked.text == "no reply" { call.accept() } else { call.reply(asked)? }
     }
 }
 
@@ -65,6 +65,17 @@ test "what HTTP itself refuses" {
             assert echo(port, "a".repeat(6_000)) is .Err(.NotSoap { status: 413, .. })
             let got = http.Client.execute(http.ClientRequest.get("http://127.0.0.1:$port/echo")) catch { _ => { assert false; return } }
             assert got.status == 405 && got.header("Allow") is .Some(a) && a.contains("POST")
+        }?
+    }
+}
+
+test "no reply has neither a body nor a type" {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(1)) } {
+        with_server(Settings { port: 0, path: "/echo" }) { port =>
+            let body = enveloped(.V12, "<Echo xmlns=\"$N\"><Text>no reply</Text></Echo>")
+            let post = http.ClientRequest.post("http://127.0.0.1:$port/echo").with_bytes_body(std.bytes.of_str(body)).with_header("Content-Type", "application/soap+xml") catch { _ => { assert false; return } }
+            let got = http.Client.execute(post) catch { _ => { assert false; return } }
+            assert got.status == 202 && got.body.len() == 0 && got.header("Content-Type") is .None
         }?
     }
 }
