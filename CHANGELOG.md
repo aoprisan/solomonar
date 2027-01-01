@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Developed and tested with Blood 0.0.30, where it was 0.0.28.
+
 ## 0.3.0
 
 Reads much more of what real schemas use, and fixes a password that could show in an error.

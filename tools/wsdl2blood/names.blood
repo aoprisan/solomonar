@@ -2,7 +2,7 @@
 /// end up in the generated code as anything but a name, a string or one line of comment.
 namespace wsdl2blood
 
-/// Words with a meaning in Blood 0.0.28, which `r#` turns into names.
+/// Words with a meaning in Blood 0.0.30, which `r#` turns into names.
 priv const WORDS: str = " Self String Substring _ all as assert break buf bundle catch const continue copy default defer dyn else ensures enum errdefer extern fail fails false fn for fork from if impl in is layer let linear loop match move mut namespace needs priv prop provide pub quote race race_ok recur region requires return scope self service shareable simd struct test trait true try type view where while with_timeout "
 
 /// `name` cut into words of ASCII letters and digits: `requestID2_x` is `request`, `ID2`, `x`, and
