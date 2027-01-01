@@ -3,7 +3,7 @@
 A SOAP 1.1 and 1.2 server. It finds the operation, checks the message and writes replies and faults; the
 operations are yours, and may use files, the network or a database.
 
-It is new: of clients made by others, zeep and Apache CXF have called it. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
+It is new: of clients made by others, zeep, Apache CXF and the WCF client of .NET have called it. For a server that tests a client, take [soapserver](../tools/soapserver/README.md).
 
 Blood cannot fetch it from Git as a dependency, because it depends on the package at the root of this repository. Use it in
 a workspace next to a clone of solomonar, [as shown here](../tools/wsdl2blood/README.md#a-service-of-your-own).
@@ -29,7 +29,7 @@ pub layer FromFile(file: str): solomonar.server.Operations needs { std.sys.Fs } 
 With a WSDL, [wsdl2blood](../tools/wsdl2blood/README.md#a-service-of-your-own) writes all of this but what the operations do.
 
 - `call.reply(value, headers)` takes blocks for the reply's Header too, each made with `as_header`.
-- `call.accept()` is for an operation that has no reply: the client gets an empty 202.
+- `call.accept()` is for an operation that has no reply: the client gets an empty 202, without a Content-Type.
 
 ## The WSDL
 
@@ -125,6 +125,6 @@ Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and
 | too many wrong passwords for the user, with Basic | 429 |
 | no login, or a wrong, old or repeated one, with a token | fault with a code of WS-Security, such as `FailedAuthentication` |
 
-Every fault has the status 500. SOAP 1.2 says 400 for the sender's mistakes, but Apache CXF gives its caller only the status
-then, and by its source so does Microsoft's WCF client. So a 500 in a log may be the client's mistake: the code of the fault
+Every fault has the status 500. SOAP 1.2 says 400 for the sender's mistakes, but Apache CXF and .NET give their caller only the
+status then. So a 500 in a log may be the client's mistake: the code of the fault
 says whose it was.
