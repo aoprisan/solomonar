@@ -476,6 +476,32 @@ test "a type that has to have itself in it" {
     }
 }
 
+test "a sample ends where a list must have one of its own type in it" {
+    provide { std.sys.SystemFs } {
+        let top = "<xs:element name=\"top\" type=\"m:A\"/>"
+        let many = " maxOccurs=\"unbounded\""
+        let itself = sample(top, holds("A", "m:A", many))?
+        assert itself.contains("        x: [], // Too few, as it would never end.\n")
+        let round = sample(top, "${holds("A", "m:B", many)}${holds("B", "m:A", "")}")?
+        assert round.contains("        x: [], // Too few, as it would never end.\n") && !round.contains("B.sample()")
+        let back = sample(top, "${holds("A", "m:B", "")}${holds("B", "m:A", many)}")?
+        assert back.contains("        x: B.sample(),\n") && back.contains("        x: [], // Too few, as it would never end.\n")
+        let only = "<xs:complexType name=\"A\"><xs:choice><xs:element name=\"x\" type=\"m:A\"/></xs:choice></xs:complexType>"
+        let both = "<xs:complexType name=\"A\"><xs:sequence><xs:element name=\"l\" type=\"m:B\"$many/><xs:element name=\"b\" type=\"m:B\"/></xs:sequence></xs:complexType>${std.text.replace(only, "name=\"A\"", "name=\"B\"")}"
+        for types in [only, both] {
+            let said = try { sample(top, types)? } catch { Refused { why } => why, _ => ? }
+            assert said.starts_with("no sample of the type `")
+        }
+        let long = sample(top, "${holds("A", "m:B", many)}${holds("B", "m:C", "")}${holds("C", "m:A", "")}")?
+        assert long.contains("        x: [], // Too few, as it would never end.\n") && !long.contains("C.sample()")
+        // Not in a circle, so not cut.
+        assert sample(top, "${holds("A", "m:B", many)}${holds("B", "xs:int", "")}")?.contains("        x: [B.sample()],\n")
+        // These end by the rules.
+        assert sample(top, holds("A", "m:A", "$many nillable=\"true\""))?.contains("        x: [.Nil],\n")
+        assert sample(top, holds("A", "m:A", "$many minOccurs=\"0\""))?.contains("        x: [],\n")
+    }
+}
+
 test "headers of the reply" {
     provide { std.sys.SystemFs } {
         let back = std.text.replace(WHO, "<soap:header", "$WHO<soap:header")
