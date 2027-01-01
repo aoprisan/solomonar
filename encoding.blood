@@ -54,7 +54,10 @@ pub fn to_utf8(doc: [u8], charset: str = "") -> Option<Vec<u8>> {
 /// the declaration is in order is for the reader to see.
 priv fn declared_encoding(doc: [u8]) -> (u64, u64, str) {
     let none = (0u64, 0u64, "")
-    let head = std.text.from_utf8_lossy(if doc.len() > 200 { doc[..200] } else { doc })
+    // Up to the first byte that is not ASCII, so that a place in the text is the same place in `doc`.
+    let ascii: u64 = 0
+    while ascii < doc.len() && ascii < 200 && doc[ascii] < 0x80 { ascii += 1 }
+    let head = std.text.from_utf8_lossy(doc[..ascii])
     if !head.starts_with("<?xml") { return none }
     let end = std.text.find(head, "?>") ?? { return none }
     let from = std.text.find(head[..end], "encoding") ?? { return none }
