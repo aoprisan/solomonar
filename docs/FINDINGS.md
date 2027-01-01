@@ -447,7 +447,7 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
     in chunks, and a declared fault as its own exception. The same digest message sent again was refused.
   - 1600 calls from 32 threads were all answered right. After 20 wrong passwords came the 429.
   - **It does not read a fault with status 400**, which SOAP 1.2 has for the sender's mistakes, unless a property says so. The
-    client of WCF does not either, by its source; it was not run.
+    client of WCF does not either, by its source; it was not run. So every fault has 500 now, and CXF reads them all.
   - SAML libraries were left out, as they are not on Maven Central.
 - **A route for GET in Blood's router takes HEAD too**, and a second one for HEAD with the same id is a conflict (run).
 

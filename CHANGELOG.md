@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- `solomonar.server` sends every fault with the status 500. In SOAP 1.2 the sender's mistakes had 400, as the specification
+  says, but Apache CXF does not read a fault that comes with that.
+
 ## 0.4.0
 
 Adds a SOAP server, `solomonar.server`. The client is the same.

@@ -129,13 +129,12 @@ priv fn blocked(c: Call, basic: bool, retry_s: i64) -> Reply {
 priv fn challenge() -> Reply { Reply { challenge: true, ..plain(401, "$WRONG\n") } }
 
 priv fn fault(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment> = .None, stamp: Option<std.time.Timestamp> = .None) -> Reply {
-    // SOAP 1.1 has one status for every fault.
-    let status: u16 = if v is .V12 && (code is .Sender || code is .Security { .. }) { 400 } else { 500 }
     let body = fault_envelope(v, code, why, detail, stamp) catch {
         // The operation put something in it that XML cannot carry.
         solomonar.EncodeError.Text { .. } | solomonar.EncodeError.Date | solomonar.EncodeError.Fragment => return plain(500, "the fault cannot be written\n")
     }
-    soap(v, status, move body)
+    // Also where SOAP 1.2 says 400: Apache CXF and WCF do not read a fault that comes with that.
+    soap(v, 500, move body)
 }
 
 priv fn fault_envelope(v: solomonar.SoapVersion, code: FaultCode, why: str, detail: Option<solomonar.Fragment>, stamp: Option<std.time.Timestamp>) -> Vec<u8> fails { solomonar.EncodeError } {

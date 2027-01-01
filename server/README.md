@@ -125,8 +125,6 @@ Blood's HTTP server adds its own: 32 header lines and 8 KiB for all of them, and
 | too many wrong passwords for the user, with Basic | 429 |
 | no login, or a wrong, old or repeated one, with a token | fault with a code of WS-Security, such as `FailedAuthentication` |
 
-Faults have the status 500, but 400 for a `Sender` or a login in SOAP 1.2, as the specifications say.
-
-**Some clients do not read a fault that comes with 400.** Apache CXF gives its caller only the status, unless
-`org.apache.cxf.transport.process_fault_on_http_400` is `true` in its request context. The source of Microsoft's WCF client
-takes no fault but with 500 either. SOAP 1.1 does not have this problem.
+Every fault has the status 500. SOAP 1.2 says 400 for the sender's mistakes, but Apache CXF gives its caller only the status
+then, and by its source so does Microsoft's WCF client. So a 500 in a log may be the client's mistake: the code of the fault
+says whose it was.

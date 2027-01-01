@@ -86,8 +86,8 @@ test "what HTTP says has to agree with the envelope" {
         assert told(Received { soap_action: action.clone(), ..received(.V11, doc) }) == "500 V11 Sender: $no_action"
     }
     let new = enveloped(.V12, ECHO)
-    assert told(received(.V12, new, "urn:other")) == "400 V12 Sender: $no_action"
-    assert told(received(.V12, new, "")) == "400 V12 Sender: $no_action"
+    assert told(received(.V12, new, "urn:other")) == "500 V12 Sender: $no_action"
+    assert told(received(.V12, new, "")) == "500 V12 Sender: $no_action"
     assert told(Received { content_type: "application/soap+xml", ..received(.V12, new) }).starts_with("200 ")
     assert told(Received { content_type: "application/soap+xml;ACTION=\"urn:echo;v=1\" ; charset=utf-8", ..received(.V12, new) }).starts_with("200 ")
 }
@@ -95,7 +95,7 @@ test "what HTTP says has to agree with the envelope" {
 test "the body says which operation is meant" {
     assert told(received(.V11, enveloped(.V11, "<Old xmlns=\"$N\"/>"), "")).starts_with("200 ")
     for v in BOTH {
-        let status = if v is .V11 { "500 V11" } else { "400 V12" }
+        let status = "500 ${short(v)}"
         assert told(received(v, enveloped(v, "<Echo xmlns=\"urn:other\"/>"))) == "$status Sender: no operation takes `Echo`"
         for body in ["", "$ECHO$ECHO"] { assert told(received(v, enveloped(v, body))) == "$status Sender: one element is needed in the Body" }
         assert told(received(v, enveloped(v, "<Echo xmlns=\"$N\"><Text>a</Text><Text>b</Text></Echo>"))).starts_with("$status Sender: the request is not as the service describes it: ")
@@ -108,7 +108,7 @@ test "the body says which operation is meant" {
 
 test "what is not a SOAP message, and any DOCTYPE" {
     for v in BOTH {
-        let start = if v is .V11 { "500 V11 Sender: not a SOAP message: " } else { "400 V12 Sender: not a SOAP message: " }
+        let start = "500 ${short(v)} Sender: not a SOAP message: "
         for doc in ["", "x", "<a/>", "<s:Envelope xmlns:s=\"${v.uri()}\"/>", "<!DOCTYPE a>${enveloped(v, ECHO)}", "<!DOCTYPE a [<!ENTITY b \"c\">]>${enveloped(v, "&b;")}"] {
             assert told(received(v, doc)).starts_with(start)
         }
@@ -136,7 +136,7 @@ priv fn refusing(v: solomonar.SoapVersion, how: str) -> Received { received(v, e
 
 test "an operation that refuses" {
     for v in BOTH {
-        let sender = if v is .V11 { "500 V11 Sender" } else { "400 V12 Sender" }
+        let sender = "500 ${short(v)} Sender"
         assert told(refusing(v, "sender")) == "$sender: no <that> & \"this\""
         assert told(refusing(v, "receiver")) == "500 ${short(v)} Receiver: broken"
         let reply = provide { Echoes, Logins.Nobody, InMemory(10), Counted(20), std.sys.Clock.Fixed } { answer(refusing(v, "declared"), solomonar.Limits {}) }
