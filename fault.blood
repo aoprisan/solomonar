@@ -72,7 +72,12 @@ pub fn Fault.message(f: Fault) -> str { if f.reasons.is_empty() { "" } else { f.
 pub fn Fault.detail_as<T: Xml + Message>(f: Fault) -> Option<T> fails { DecodeError } {
     let .Some(detail) = f.detail else { return .None }
     let e = detail.open() catch { error => fail .Xml { error } }
-    for entry in e.children { if entry.name == Message.element<T>() { return .Some(decode<T>(entry)?) } }
+    entry_as<T>(e.children)?
+}
+
+/// The first of `entries` that is a `T`.
+priv fn entry_as<T: Xml + Message>(entries: [Fragment]) -> Option<T> fails { DecodeError } {
+    for entry in entries { if entry.name == Message.element<T>() { return .Some(decode<T>(entry)?) } }
     .None
 }
 

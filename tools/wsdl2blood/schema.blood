@@ -33,6 +33,8 @@ priv struct Gen {
     priv inside: Vec<str>
     /// How to make the structs, for the replies of a server.
     priv samples: Vec<Sample>
+    /// The structs of global elements, by name.
+    priv elements: Vec<(str, solomonar.Name)>
 }
 
 /// The code of a struct's fields with a value in each, and the structs that these ask for.

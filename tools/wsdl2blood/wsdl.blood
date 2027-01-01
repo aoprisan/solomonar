@@ -20,8 +20,9 @@ priv struct Operation {
     priv versions: str
     /// Whether the policy `LOGIN` applies.
     priv login: bool
-    /// The message and the part of its one SOAP header.
-    priv header: Option<(solomonar.Name, str)>
+    /// The message and the part of each SOAP header of the request, and of the reply.
+    priv headers: Vec<(solomonar.Name, str)>
+    priv reply_headers: Vec<(solomonar.Name, str)>
     /// Why its bindings cannot be followed, which matters only if it is asked for.
     priv refused: Option<str>
 }
@@ -31,7 +32,7 @@ priv struct Operation {
 pub enum Side { Client, Server }
 
 /// The parts of a server's code that have a line or more for each operation.
-priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv declared: str, priv login: bool, priv roots: Vec<str> }
+priv struct ServerCode { priv table: str, priv arms: str, priv replies: str, priv declared: str, priv reply_headers: str, priv login: bool, priv roots: Vec<str> }
 
 /// The Blood source for `wsdl` and the schema files it needs, in the namespace `namespace_name`. `wanted` names the operations to write;
 /// none means all.
@@ -43,8 +44,8 @@ pub fn generate(wsdl: [u8], schemas: [Vec<u8>], namespace_name: str, wanted: [st
     let root = open(whole(wsdl)?)?
     if !root.name.is_named(WSDL, "definitions") { fail Refused { why: "not a WSDL 1.1 file: it starts with `${root.name.local}`" } }
     let target = root.attr("", "targetNamespace") ?? ""
-    let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [] }
-    let server = ServerCode { table: "", arms: "", replies: "", declared: "", login: false, roots: [] }
+    let g = Gen { globals: [], qualified_attributes: false, named: [], out: "", inside: [], samples: [], elements: [] }
+    let server = ServerCode { table: "", arms: "", replies: "", declared: "", reply_headers: "", login: false, roots: [] }
     if side is .Server { g.named.push(Named { key: "", name: "Standin", traits: .CopyAndEq, sample: "" }) }
     for t in children(root, "types") { for s in open(t)?.children { if s.name.is_named(XSD, "schema") { add_schema(mut g, s)? } } }
     for s in schemas {
@@ -90,7 +91,7 @@ pub fn list(wsdl: [u8], schemas: [Vec<u8>]) -> str fails { Refused } {
         let answer = match (try generate(wsdl, schemas, "a", [o.name.clone()])) {
             .Ok(_) => {
                 good.push(o.name.clone())
-                "yes, SOAP ${o.versions}${if o.login { ", with a login" } else { "" }}${if o.header is .Some(_) { ", with a header" } else { "" }}"
+                "yes, SOAP ${o.versions}${if o.login { ", with a login" } else { "" }}${match o.headers.len() { 0 => "", 1 => ", with a header", n => ", with $n headers" }}${if o.reply_headers.is_empty() { "" } else { ", headers in its reply" }}"
             }
             .Err(e) => "no, ${one_line(std.text.replace(e.why, "operation `${o.name}`: ", ""))}"
         }
@@ -190,7 +191,7 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment, logins: [str
     }
     for o in children(e, "operation") {
         let local = open(o)?.attr("", "name") ?? { fail Refused { why: "binding `$name`: an operation without a name" } }
-        let found = Operation { name: local.clone(), port_type: port_type.clone(), action: "", versions: version.clone(), login, header: .None, refused: .None }
+        let found = Operation { name: local.clone(), port_type: port_type.clone(), action: "", versions: version.clone(), login, headers: [], reply_headers: [], refused: .None }
         read_bound(mut found, open(o)?, style) catch { Refused { why } => found.refused = .Some("operation `$local`: $why") }
         let known = false
         for i in 0..all.len() {
@@ -198,7 +199,7 @@ priv fn add_binding(mut all: Vec<Operation>, f: solomonar.Fragment, logins: [str
             known = true
             if found.refused is .Some(why) { all[i].refused = .Some(why.clone()) }
             else if all[i].action != found.action { all[i].refused = .Some("operation `$local`: its bindings have different actions") }
-            else if all[i].header != found.header || all[i].login != login { all[i].refused = .Some("operation `$local`: its bindings have different headers or policies") }
+            else if all[i].headers != found.headers || all[i].reply_headers != found.reply_headers || all[i].login != login { all[i].refused = .Some("operation `$local`: its bindings have different headers or policies") }
             if !all[i].versions.contains(version) { all[i].versions.push(" and $version") }
         }
         if !known { all.push(found) }
@@ -219,14 +220,14 @@ priv fn read_bound(mut o: Operation, e: solomonar.Element, style: str) fails { R
             for part in open(s)?.children {
                 if part.name.uri == WSDL && part.name.local == "documentation" { continue }
                 let ours = part.name.uri == SOAP11 || part.name.uri == SOAP12
-                let is_header = ours && part.name.local == "header" && side == "input"
+                let is_header = ours && part.name.local == "header"
                 if !is_header && !(ours && part.name.local == "body") { fail Refused { why: "`${part.name.local}` in its $side is not supported" } }
                 let p = open(part)?
                 let encoding = p.attr("", "use") ?? "literal"
                 if encoding != "literal" { fail Refused { why: "use `$encoding` is not supported, only document/literal" } }
                 if !is_header { continue }
-                if o.header is .Some(_) { fail Refused { why: "more than one header is not supported" } }
-                o.header = .Some((resolve(part, p.attr("", "message") ?? "", "its header")?, p.attr("", "part") ?? ""))
+                let one = (resolve(part, p.attr("", "message") ?? "", "its header")?, p.attr("", "part") ?? "")
+                if side == "input" { o.headers.push(one) } else { o.reply_headers.push(one) }
             }
         }
     }
@@ -238,7 +239,10 @@ priv struct OperationTypes {
     priv request: str
     /// `.None` for a one-way operation.
     priv reply: Option<str>
-    priv header: Option<str>
+    priv headers: Vec<str>
+    /// The struct with all of `headers`, if there is more than one.
+    priv together: str
+    priv reply_headers: Vec<str>
     priv faults: Vec<str>
     priv not_faults: Vec<str>
 }
@@ -251,8 +255,16 @@ priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Ope
         if e.attr("", "name") != .Some(o.name.clone()) { continue }
         let request = message_type(mut g, root, target, e, "input", at)?
         let reply: Option<str> = if children(e, "output").is_empty() { .None } else { .Some(message_type(mut g, root, target, e, "output", at)?) }
-        let header: Option<str> = if o.header is .Some((name, part)) { .Some(header_type(mut g, root, target, name, part, at)?) } else { .None }
-        let types = OperationTypes { request, reply, header, faults: [], not_faults: [] }
+        let headers: Vec<str> = []
+        for (name, part) in o.headers { headers.push(header_type(mut g, root, target, name, part, at)?) }
+        let reply_headers: Vec<str> = []
+        for (name, part) in o.reply_headers {
+            if reply is .None { break }
+            let head = header_type(mut g, root, target, name, part, at)?
+            if !reply_headers.contains(head) { reply_headers.push(head) }
+        }
+        let together = if headers.len() < 2 { "" } else { headers_struct(mut g, o, headers, at)? }
+        let types = OperationTypes { request, reply, headers, together, reply_headers, faults: [], not_faults: [] }
         for fault in children(e, "fault") {
             // A type given up half way leaves nothing behind.
             let before = g.clone()
@@ -270,6 +282,23 @@ priv fn operation_types(mut g: Gen, root: solomonar.Element, target: str, o: Ope
     fail Refused { why: "$at: its port type does not have it" }
 }
 
+/// Writes the struct with a field for each of these headers.
+priv fn headers_struct(mut g: Gen, o: Operation, headers: [str], at: str) -> str fails { Refused } {
+    let name = match claim(mut g, "headers ${o.port_type.uri} ${o.port_type.local} ${o.name}", "${pascal(o.name)?}Headers", at)? { .Err(done) => return done.name.clone(), .Ok(n) => n.clone() }
+    let fields = ""
+    let taken: Vec<str> = []
+    let traits: Traits = .CopyAndEq
+    for h in headers {
+        if taken.contains(h) { fail Refused { why: "$at: it has the header `$h` twice" } }
+        taken.push(h.clone())
+        for n in g.named { if n.name == h { traits = both(traits, n.traits) } }
+        let element = element_name(g, h)
+        fields.push("    @solomonar.Xml(name: ${quoted(element.local)?}, ns: ${quoted(element.uri)?}) pub ${snake(h)?}: $h\n")
+    }
+    g.out.push("\n/// The headers of `${one_line(o.name)}`. Make one an `Option` if the service does not insist on it.\n@derive(${derived(traits)}Show, solomonar.Xml)\n@solomonar.Xml(ns: \"\")\npub struct $name {\n$fields}\n\n/// No name of its own: it is its fields.\nimpl solomonar.Message for $name {\n    fn element() -> solomonar.Name { solomonar.Name { uri: \"\", local: \"\" } }\n}\n")
+    name
+}
+
 /// What to say of the declared faults above an operation's function.
 priv fn fault_notes(t: OperationTypes) -> str {
     let out = ""
@@ -285,15 +314,20 @@ priv fn write_call(o: Operation, t: OperationTypes) -> str fails { Refused } {
     }
     doc.push(fault_notes(t))
     let action = quoted(o.action)?
+    if !t.reply_headers.is_empty() { doc.push("/// Headers of the reply, for `solomonar.ReplyHeaders.find_as`: `${std.text.join(t.reply_headers, "`, `")}`.\n") }
     let (verb, types, gives) = match t.reply {
-        .Some(reply) => ("call", "${t.request}, $reply", " -> $reply")
+        .Some(reply) => ("call", "${t.request}, $reply", if t.reply_headers.is_empty() { " -> $reply" } else { " -> solomonar.Answer<$reply>" })
         .None => ("send", t.request.clone(), "")
     }
     if t.reply is .None { doc.push("/// It has no reply: that it does not fail means only that the server took the message.\n") }
-    let (parameter, call) = if t.header is .Some(head) {
-        ("header: $head, ", "${verb}_with_header<$head, $types>(endpoint, $action, header, request)")
+    let (name, head) = match t.headers.len() { 0 => ("", "solomonar.NoHeader"), 1 => ("header", t.headers[0].clone()), _ => ("headers", t.together.clone()) }
+    let parameter = if name == "" { "" } else { "$name: $head, " }
+    let call = if !t.reply_headers.is_empty() {
+        "call_for_headers<$head, $types>(endpoint, $action, ${if name == "" { "solomonar.NoHeader {}" } else { name }}, request)"
+    } else if name == "" {
+        "$verb<$types>(endpoint, $action, request)"
     } else {
-        ("", "$verb<$types>(endpoint, $action, request)")
+        "${verb}_with_header<$head, $types>(endpoint, $action, $name, request)"
     }
     "\n${doc}pub fn ${snake(o.name)?}(endpoint: solomonar.Endpoint, ${parameter}request: ${t.request})$gives\n    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {\n    solomonar.$call?\n}\n"
 }
@@ -332,6 +366,12 @@ priv fn header_type(mut g: Gen, root: solomonar.Element, target: str, message: s
     fail Refused { why: "$at: the part `$part` of its header is not in this file" }
 }
 
+/// The element that the struct `root` is written for.
+priv fn element_name(g: Gen, root: str) -> solomonar.Name {
+    for (struct_name, element) in g.elements { if struct_name == root { return element.clone() } }
+    solomonar.Name { uri: "", local: root.clone() }
+}
+
 /// The struct of a global element, with its `Message`.
 priv fn root_type(mut g: Gen, name: solomonar.Name, at: str) -> str fails { Refused } {
     let x = find(g, "element", name, at)?
@@ -346,6 +386,7 @@ priv fn root_type(mut g: Gen, name: solomonar.Name, at: str) -> str fails { Refu
         if inline.len() != 1 || inline[0].name.local != "complexType" { fail Refused { why: "$at: element `${name.local}` is not a structure" } }
         (inline[0].clone(), x.inner.clone())
     }
+    g.elements.push((fresh.clone(), name.clone()))
     let _ = write_struct(mut g, complex, ns, fresh, name.local)?
     g.out.push("\nimpl solomonar.Message for $fresh {\n    fn element() -> solomonar.Name { solomonar.Name { uri: ${quoted(name.uri)?}, local: ${quoted(name.local)?} } }\n}\n")
     fresh

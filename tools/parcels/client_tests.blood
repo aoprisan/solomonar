@@ -1,6 +1,13 @@
 /// Written by wsdl2blood. Change the WSDL and run it again, or take this file over by hand.
 namespace parcels.client
 
+/// `Count`, SOAP 1.2.
+/// Headers of the reply, for `solomonar.ReplyHeaders.find_as`: `Session`.
+pub fn count(endpoint: solomonar.Endpoint, headers: CountHeaders, request: Count) -> solomonar.Answer<Counted>
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
+    solomonar.call_for_headers<CountHeaders, Count, Counted>(endpoint, "urn:example:Count", headers, request)?
+}
+
 /// `Track`, SOAP 1.2.
 /// It has no reply: that it does not fail means only that the server took the message.
 pub fn track(endpoint: solomonar.Endpoint, request: Track)
@@ -13,6 +20,58 @@ pub fn track(endpoint: solomonar.Endpoint, request: Track)
 pub fn send_parcel(endpoint: solomonar.Endpoint, request: SendParcel) -> Parcel
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { solomonar.CallError } {
     solomonar.call<SendParcel, Parcel>(endpoint, "urn:example:Send", request)?
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Count {}
+
+impl solomonar.Message for Count {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Count" } }
+}
+
+@derive(Copy, Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Counted {
+    @solomonar.Xml(name: "Total") pub total: i32
+}
+
+impl solomonar.Message for Counted {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Counted" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:parcels")
+pub struct Session {
+    @solomonar.Xml(name: "Key") pub key: str
+    @solomonar.Xml(name: "until", attr: true) pub until: Option<solomonar.Date>
+}
+
+impl solomonar.Message for Session {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:parcels", local: "Session" } }
+}
+
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "urn:example:addresses")
+pub struct Origin {
+    @solomonar.Xml(name: "Country") pub country: str
+}
+
+impl solomonar.Message for Origin {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "urn:example:addresses", local: "Origin" } }
+}
+
+/// The headers of `Count`. Make one an `Option` if the service does not insist on it.
+@derive(Eq, Show, solomonar.Xml)
+@solomonar.Xml(ns: "")
+pub struct CountHeaders {
+    @solomonar.Xml(name: "Session", ns: "urn:example:parcels") pub session: Session
+    @solomonar.Xml(name: "Origin", ns: "urn:example:addresses") pub origin: Origin
+}
+
+/// No name of its own: it is its fields.
+impl solomonar.Message for CountHeaders {
+    fn element() -> solomonar.Name { solomonar.Name { uri: "", local: "" } }
 }
 
 @derive(Eq, Show, solomonar.Choice)

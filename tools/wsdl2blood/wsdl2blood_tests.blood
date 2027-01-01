@@ -120,12 +120,13 @@ test "any other policy, header or import is refused by name" {
             ("<soap:operation soapAction=\"urn:example:Set\"/>", "<wsp:PolicyReference URI=\"#Login\"/>", "a policy or addressing rule (`PolicyReference`"),
             ("<soap:binding ", "<wsp:Policy/><soap:binding ", "a policy or addressing rule (`Policy`"),
             ("<wsdl:portType name=\"Valves\"", "<wsdl:portType name=\"Valves\" wsp:PolicyURIs=\"#Login\"", "a policy on `portType`"),
-            (WHO, "$WHO$WHO", "operation `OldSetValve`: more than one header"),
+            (WHO, "$WHO$WHO", "operation `OldSetValve`: it has the header `CallerType` twice"),
             (WHO, "<soap:header message=\"v:SetHead\" part=\"who\" use=\"encoded\"/>", "use `encoded`"),
             ("part=\"who\"", "part=\"nobody\"", "the part `nobody` of its header"),
             ("part=\"who\"", "part=\"other\"", "element `Gone` of `urn:example:valves` is not in this file, nor in a local one"),
             ("name=\"who\" element=", "name=\"who\" type=", "its header names a type"),
-            ("<wsdl:output><soap:body use=\"literal\"/>", "<wsdl:output><soap:header/><soap:body use=\"literal\"/>", "`header` in its output"),
+            ("<wsdl:output><soap:body use=\"literal\"/>", "<wsdl:output><soap:header/><soap:body use=\"literal\"/>", "message `` is not in this file"),
+            ("<wsdl:output><soap:body use=\"literal\"/>", "<wsdl:output><soap:other/><soap:body use=\"literal\"/>", "`other` in its output"),
             ("schemaLocation=\"valves/valves.xsd\"", "", "element `SetValve` of `urn:example:valves` is not in this file, nor in a local one"),
         ] {
             let said = valves(from, to)?
@@ -388,8 +389,9 @@ test "bindings that disagree on a login or a header are refused" {
         let same = std.text.replace(std.text.replace(v, "name=\"Old\" type=\"v:OldValves\"", "name=\"Old\" type=\"v:Valves\""), "<wsdl:operation name=\"OldSetValve\">\n", "<wsdl:operation name=\"SetValve\">\n")
         let one_login = std.text.replace(same, "<soap:header message=\"v:SetHead\" part=\"who\" use=\"literal\"/>", "")
         let one_header = std.text.replace(same, "<wsp:PolicyReference URI=\"#Login\"/>", "")
-        assert one_login != same && one_header != same
-        for bad in [one_login, one_header] {
+        let one_back = std.text.replace(one_header, "$WHO</wsdl:input>\n      <wsdl:output>", "</wsdl:input><wsdl:output>$WHO")
+        assert one_login != same && one_header != same && one_back != one_header
+        for bad in [one_login, one_header, one_back] {
             assert (try generate(std.bytes.of_str(bad), [], "a", [])) is .Err(e) && e.why.contains("different headers or policies")
         }
     }
@@ -410,6 +412,24 @@ test "the operations and why not" {
         assert list(std.bytes.of_str(std.text.replace(w, "operation name=\"ReadMeter\"", "operation name=\"ping\"")), [])?.ends_with("2 of 2 operations can be written.\nNot all of these at once: two operations would be called `ping`\n")
         assert list(std.bytes.of_str(std.text.replace(w, "\"Ping\"", "\"Pi&#10;ng\"")), [])?.contains("\nPi ng: no, ")
         assert (try list(std.bytes.of_str("<a/>"), [])) is .Err(_) && (try run(["--list"])) is .Err(u) && u.why.starts_with("usage")
+    }
+}
+
+test "headers of the reply" {
+    provide { std.sys.SystemFs } {
+        let back = std.text.replace(WHO, "<soap:header", "$WHO<soap:header")
+        let code = valves("</wsdl:input>\n      <wsdl:output>", "</wsdl:input><wsdl:output>$back")?
+        assert code.contains("header: CallerType, request: SetValve) -> solomonar.Answer<ValveState>") && code.contains("find_as`: `CallerType`.\n")
+        assert code.contains("call_for_headers<CallerType, SetValve, ValveState>(endpoint, \"urn:example:Set\", header, request)")
+        let w = std.text.replace(std.sys.Fs.read_text("fixtures/synthetic/valves.wsdl")?, "$WHO</wsdl:input>\n      <wsdl:output>", "</wsdl:input><wsdl:output>$WHO")
+        let files = read_schemas("fixtures/synthetic/valves.wsdl", std.bytes.of_str(w))?
+        assert generate(std.bytes.of_str(w), files, "a", [])?.contains("<solomonar.NoHeader, SetValve, ValveState>(endpoint, \"urn:example:Set\", solomonar.NoHeader {}, request)")
+        assert list(std.bytes.of_str(w), files)?.contains("OldSetValve: yes, SOAP 1.1, headers in its reply\n")
+        // Without a reply it has no headers, whatever the binding says.
+        let one_way = std.text.replace(w, "<wsdl:input message=\"v:SetIn\"/><wsdl:output message=\"v:SetOut\"/>", "<wsdl:input message=\"v:SetIn\"/>")
+        assert generate(std.bytes.of_str(one_way), files, "a", ["OldSetValve"])?.contains("solomonar.send<SetValve>(") && !generate(std.bytes.of_str(one_way), files, "a", ["OldSetValve"])?.contains("find_as")
+        let p = std.sys.Fs.read("fixtures/synthetic/parcels.wsdl")?
+        assert list(p, [])?.contains("Count: yes, SOAP 1.2, with 2 headers, headers in its reply\n")
     }
 }
 

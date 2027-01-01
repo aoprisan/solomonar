@@ -224,6 +224,38 @@ test "a header of the service's own" {
     }
 }
 
+@derive(Show, Xml)
+@solomonar.Xml(ns: "urn:example:meters")
+pub struct Heads {
+    @solomonar.Xml(name: "Login") pub login: Login
+    @solomonar.Xml(name: "Lang", ns: "urn:h") pub lang: Option<str>
+}
+
+impl Message for Heads { fn element() -> Name { Name { uri: "", local: "" } } }
+
+test "several headers, and those of the reply" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let heads = Heads { login: Login { user: "ana", password: std.Redacted.new("$PASSWORD") }, lang: .Some("ro") }
+        let request = GetMeter { serial: "A-1", since: .None }
+        let back = "<e:Header><h:Lang xmlns:h=\"urn:h\">en</h:Lang><Login xmlns=\"urn:example:meters\"><User>bob</User><Password>x</Password></Login></e:Header>$REPLY"
+        answer(200, "text/xml", env(.V11, back))
+        let got = call_for_headers<Heads, GetMeter, GetMeterReply>(at(.V11, token(.Text, .None)), "a", heads, request)?
+        assert got.value.serial == "A-1" && [h.name.local.clone() for h in got.headers.all] == ["Lang", "Login"]
+        assert got.headers.find_as<Login>()? is .Some(l) && l.user == "bob" && got.headers.find_as<GetMeter>()? is .None
+        let e = read_envelope(std.bytes.of_str(sent_text(sent_request())))?
+        assert [h.block.name.clone() for h in e.headers] == [Name { uri: WSSE_NS, local: "Security" }, Name { uri: "urn:example:meters", local: "Login" }, Name { uri: "urn:h", local: "Lang" }]
+        answer(200, "text/xml", env(.V11, std.text.replace(back, "<User>bob</User>", "")))
+        let got = call_for_headers<NoHeader, GetMeter, GetMeterReply>(plain(.V11), "a", NoHeader {}, request)?
+        assert (try got.headers.find_as<Login>()) is .Err(.Missing { .. })
+        // What has to be understood is no less so for being given back.
+        answer(200, "text/xml", env(.V11, std.text.replace(back, "<Login ", "<Login e:mustUnderstand=\"1\" ")))
+        assert (try call_for_headers<NoHeader, GetMeter, GetMeterReply>(plain(.V11), "a", NoHeader {}, request)) is .Err(.NotUnderstood { .. })
+        // Its password is a secret here too.
+        answer(500, "text/html", "<html>$PASSWORD</html>")
+        assert !"${try call_for_headers<Heads, GetMeter, GetMeterReply>(plain(.V11), "a", heads, request)}".contains("\u{103}ss")
+    }
+}
+
 // ---- What comes back ----
 
 priv fn last_request() -> http.ClientRequest needs { http.ClientStubCtrl } {

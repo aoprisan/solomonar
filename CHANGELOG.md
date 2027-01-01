@@ -8,6 +8,9 @@
 - `Fragment` as the type of a field, for what may be anything: it is kept, and `Fragment.texts` gives the text in it.
   wsdl2blood writes it where it wrote `Unread`, which stays for what is to be dropped. `EncodeError` has one more case.
 - A `std.Redacted<str>` in an attribute is hidden in errors too. Before, only one in an element was.
+- Several SOAP headers in a request: a struct whose `Message.element` has the name `""` is sent as its fields.
+- `call_for_headers` gives the headers of the reply too. `wsdl2blood` and `soapserver` know both. In `soapserver`,
+  `Operation.header` and the parameter `header` of `Service.reply` are now lists, called `headers`.
 - `wsdl2blood` reads `xs:list`, `xs:union`, enumerations of other things than strings, elements that have to be there
   more than once, and defaults of elements, and says in comments what the code does not check.
 - Replies and WSDL files in ISO-8859-1, ISO-8859-2, windows-1250 and windows-1252 are read. `to_utf8` does it, and
