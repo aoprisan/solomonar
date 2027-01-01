@@ -22,5 +22,11 @@
       </xs:sequence>
     </xs:complexType>
   </xs:element>
+  <!-- Its elements are in this namespace, also in the types of other namespaces that extend it. -->
+  <xs:complexType name="Report" abstract="true">
+    <xs:sequence>
+      <xs:element name="At" type="xs:dateTime" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
   <xs:element name="ValveState" type="p:State"/>
 </xs:schema>

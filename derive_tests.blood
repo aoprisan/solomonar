@@ -189,3 +189,34 @@ test "an enum that is no enumeration does not compile" {
     assert enum_refusal([str_attr("text", "x")], [("A", [], [])]).starts_with(": `text` belongs on a variant")
     assert enum_refusal([an_ns()], [("A", [], [])]).ends_with("| : an enumeration takes no `@solomonar.Xml(..)`")
 }
+
+@derive(Copy, Show, Xml)
+@Xml(ns: "")
+priv struct Loose {
+    before: u8
+    any: Option<Nillable<Unread>>
+    after: u8
+}
+
+impl Message for Loose { fn element() -> Name { Name { uri: "", local: "Loose" } } }
+
+@derive(Copy, Show, Xml)
+@Xml(ns: "")
+priv struct Strict { any: Unread }
+
+impl Message for Strict { fn element() -> Name { Name { uri: "", local: "Strict" } } }
+
+test "what may be anything is passed over" {
+    for any in ["", "<any/>", "<any> text </any>", "<any t=\"1\">a<any>b</any><after>7</after>c</any>", "<any xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\" i:nil=\"true\"/>"] {
+        let xml = "<Loose><before>1</before>$any<after>2</after></Loose>"
+        let got = decode<Loose>(Fragment { name: Loose.element(), xml })?
+        assert got.before == 1 && got.after == 2 && got.any.is_some() == (any != "")
+        assert (got.any == .Some(.Nil)) == any.contains("nil")
+    }
+    // It may hold anything, but not say that it is not there.
+    let nil = "<any xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\" i:nil=\"true\"/>"
+    assert (try decode<Strict>(Fragment { name: Strict.element(), xml: "<Strict>$nil</Strict>" })) is .Err(.UnexpectedNil { .. })
+    let w = Writer.new()
+    encode(Loose { before: 1, any: .Some(.Value(Unread {})), after: 2 }, mut w)?
+    assert std.text.from_utf8_lossy(w.into_bytes()).contains("<before>1</before><any/><after>2</after>")
+}

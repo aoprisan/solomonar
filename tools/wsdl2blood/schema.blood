@@ -193,15 +193,29 @@ priv fn sample_of(ty: str) -> str {
     }
 }
 
+priv fn unread() -> BloodType { BloodType { name: "solomonar.Unread", traits: .CopyAndEq, unchecked: "what is in it, which is not read", sample: "solomonar.Unread {}" } }
+
+/// Whether a complexType is nothing but one `xs:any` that may be missing, as .NET writes types of its own.
+/// Nothing of these is read, so their attributes do not matter.
+priv fn holds_anything(f: solomonar.Fragment, at: str) -> bool fails { Refused } {
+    let e = open(f)?
+    let all = [p.clone() for p in parts(e, at)? if p.name.local != "attribute"]
+    if all.len() != 1 || all[0].name.local != "sequence" { return false }
+    let inside = parts(open(all[0])?, at)?
+    inside.len() == 1 && inside[0].name.local == "any" && open(inside[0])?.attr("", "minOccurs") == .Some("0")
+}
+
 /// The type called `name`, written out if it is the schema's own.
 priv fn named_type(mut g: Gen, name: solomonar.Name, at: str) -> BloodType fails { Refused } {
     if name.uri == XSD {
+        if name.local == "anyType" { return unread() }
         let known = scalar(name.local) ?? { fail Refused { why: "$at: xs:${name.local} is not supported" } }
         return BloodType { traits: if known == "str" || known == "solomonar.Base64" { .OnlyEq } else { .CopyAndEq }, sample: sample_of(known), name: known, unchecked: "" }
     }
     let key = "type ${name.uri} ${name.local}"
     if (try find(g, "simpleType", name, at)) is .Ok(t) { return simple_type(mut g, t.xml, key, name.local, at)? }
     let t = find(g, "complexType", name, at)?
+    if holds_anything(t.xml, at)? { return unread() }
     match claim(mut g, key, pascal(name.local)?, at)? {
         .Err(done) => struct_type(done.name, done.traits)
         .Ok(fresh) => {
@@ -282,20 +296,12 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let traits: Traits = .CopyAndEq
     let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
     g.inside.push(name.clone())
-    let e = open(f)?
-    only(e, "name final block", at)?
-    for s in parts(e, at)? {
-        if s.name.local != "sequence" { fail Refused { why: "$at: `${s.name.local}` is not supported" } }
-        let seq = open(s)?
-        only(seq, "", at)?
-        for p in parts(seq, at)? {
-            if p.name.local != "element" { fail Refused { why: "$at: `${p.name.local}` is not supported" } }
-            let (field, code, own) = write_field(mut g, p, ns, name, at, mut sample)?
-            if taken.contains(field) { fail Refused { why: "$at: two elements would be called `$field`" } }
-            taken.push(field)
-            fields.push(code)
-            traits = both(traits, own)
-        }
+    for p in elements_of(g, f, ns, at, "name final block", [])? {
+        let (field, code, own) = write_field(mut g, p, name, ns, mut sample)?
+        if taken.contains(field) { fail Refused { why: "$at: two elements would be called `$field`" } }
+        taken.push(field)
+        fields.push(code)
+        traits = both(traits, own)
     }
     g.inside.truncate(g.inside.len() - 1)
     g.samples.push(sample)
@@ -306,8 +312,49 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     traits
 }
 
-/// A field's name, its lines of code, and what it can derive.
-priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, inside: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+/// An element of a type, with the namespace it is in and the place of the type that declares it.
+priv struct Part { priv xml: solomonar.Fragment, priv ns: str, priv of: str }
+
+/// The elements in the complexType `f`, those of the types that it extends first. `known` are the attributes that
+/// `f` may have, `seen` the types on the way here.
+priv fn elements_of(g: Gen, f: solomonar.Fragment, ns: str, at: str, known: str, seen: [solomonar.Name]) -> Vec<Part> fails { Refused } {
+    let out: Vec<Part> = []
+    let e = open(f)?
+    only(e, known, at)?
+    let inside = parts(e, at)?
+    if inside.len() == 1 && inside[0].name.local == "complexContent" {
+        let c = open(inside[0])?
+        if (c.attr("", "mixed") ?? "false") != "false" { only(c, "", at)? }
+        only(c, "mixed", at)?
+        let how = parts(c, at)?
+        if how.len() != 1 || how[0].name.local != "extension" { fail Refused { why: "$at: only an extension is supported in `complexContent`" } }
+        let x = open(how[0])?
+        only(x, "base", at)?
+        let base = resolve(how[0], x.attr("", "base") ?? { fail Refused { why: "$at: it extends a type without a name" } }, at)?
+        for s in seen { if s == base { fail Refused { why: "$at: `${base.local}` extends itself" } } }
+        let before = [s.clone() for s in seen]
+        before.push(base.clone())
+        let b = find(g, "complexType", base, at)?
+        // An abstract type has no elements of its own in a message, but those built on it do.
+        out = elements_of(g, b.xml, b.inner, base.local, "name final block abstract", before)?
+        inside = parts(x, at)?
+    }
+    for s in inside {
+        if s.name.local != "sequence" { fail Refused { why: "$at: `${s.name.local}` is not supported" } }
+        let seq = open(s)?
+        only(seq, "", at)?
+        for p in parts(seq, at)? {
+            if p.name.local != "element" { fail Refused { why: "$at: `${p.name.local}` is not supported" } }
+            out.push(Part { xml: p.clone(), ns: ns.clone(), of: at.clone() })
+        }
+    }
+    out
+}
+
+/// A field's name, its lines of code, and what it can derive. `owner_ns` is the namespace that the struct `owner`
+/// says its elements are in.
+priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let (f, ns, inside) = (p.xml.clone(), p.ns.clone(), p.of.clone())
     let e = open(f)?
     let local = e.attr("", "name") ?? { fail Refused { why: "$inside: an element without a name of its own (`ref`) is not supported" } }
     let at = "$inside/$local"
@@ -355,7 +402,8 @@ priv fn write_field(mut g: Gen, f: solomonar.Fragment, ns: str, owner: str, insi
     let doubt = if kind.unchecked.contains("pattern") && kind.sample != A_GUID { " // Has to fit a pattern of the schema." } else { "" }
     sample.code.push("        $field: $value,$doubt\n")
     let note = if unchecked == "" { "" } else { "    /// Not checked: ${one_line(unchecked)}.\n" }
-    (field, "$note    @solomonar.Xml(name: ${quoted(local)?}) pub $field: $ty\n", traits)
+    let other = if ns == owner_ns { "" } else { ", ns: ${quoted(ns)?}" }
+    (field, "$note    @solomonar.Xml(name: ${quoted(local)?}$other) pub $field: $ty\n", traits)
 }
 
 /// A text for the element `local`, of a length that is allowed.
@@ -373,7 +421,8 @@ priv fn type_of(mut g: Gen, f: solomonar.Fragment, e: solomonar.Element, ns: str
         return named_type(mut g, resolve(f, t, at)?, at)?
     }
     if inline.len() != 1 { fail Refused { why: "$at: no type is given" } }
-    let key = "inline $at"
+    // `wanted` begins with the struct that it is in, whose name is its own.
+    let key = "inline $wanted"
     match inline[0].name.local {
         "simpleType" => simple_type(mut g, inline[0], key, wanted, at)?
         "complexType" => match claim(mut g, key, pascal(wanted)?, at)? {

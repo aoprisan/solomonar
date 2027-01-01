@@ -144,12 +144,12 @@ test "the header is sent and its password is not shown" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let headers = http.ClientHeaders.new()
         headers.set("Content-Type", "text/xml")?
-        let reply = "<e:Envelope xmlns:e=\"http://schemas.xmlsoap.org/soap/envelope/\"><e:Body><ValveState xmlns=\"urn:example:valves\"><opening xmlns=\"\">0.25</opening><flow xmlns=\"\">-INF</flow></ValveState></e:Body></e:Envelope>"
+        let reply = "<e:Envelope xmlns:e=\"http://schemas.xmlsoap.org/soap/envelope/\"><e:Body><ValveState xmlns=\"urn:example:valves\"><At>2026-12-31T10:00:00Z</At><opening xmlns=\"\">0.25</opening><flow xmlns=\"\">-INF</flow></ValveState></e:Body></e:Envelope>"
         http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Url { url: "https://valves.example/" }, 200, headers, std.bytes.of_str(reply)))
         let caller = CallerType { user_name: "ana", pass_word: std.Redacted.new("hunter2"), pwd: .Some(.Value(std.Redacted.new("hunter3"))), reset_password: false }
         assert "$caller".contains("ana") && !"$caller".contains("hunter")
         let r = old_set_valve(solomonar.Endpoint { url: "https://valves.example/", version: .V11 }, caller, SetValve { opening: 0.25, speed: .Some(1.5), serial: -7, on_behalf_of: .None })?
-        assert r.opening == .Value(0.25) && r.flow == [std.f32.NEG_INFINITY]
+        assert r.at is .Some(_) && r.opening == .Value(0.25) && r.flow == [std.f32.NEG_INFINITY]
         let sent = http.ClientStubCtrl.requests()
         let text = match sent[0].body { .Bytes { data } => std.text.from_utf8_lossy(data), _ => "" }
         assert text.contains("<PassWord>hunter2</PassWord>") && text.contains("<Opening>0.25</Opening><Speed>1.5</Speed><Serial>-7</Serial>")
@@ -160,6 +160,45 @@ test "the header is sent and its password is not shown" {
 priv fn refusal(wsdl: str, from: str, to: str) -> str {
     assert wsdl.contains(from)
     match (try generate(std.bytes.of_str(std.text.replace(wsdl, from, to)), [], "a.b", [])) { .Err(e) => e.why.clone(), .Ok(_) => "no refusal" }
+}
+
+/// A complexType built on `base`.
+priv fn extends(base: str, more: str) -> str { "<xs:complexType><xs:complexContent><xs:extension base=\"$base\">$more</xs:extension></xs:complexContent></xs:complexType>" }
+
+test "a type has the elements of those it extends, first" {
+    provide { std.sys.SystemFs } {
+        let others = "<xs:complexType name=\"A\"><xs:sequence><xs:element name=\"a\" type=\"xs:int\"/><xs:element name=\"in\"><xs:complexType><xs:sequence><xs:element name=\"x\" type=\"xs:int\"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType><xs:complexType name=\"B\">${extends("m:A", "<xs:sequence><xs:element name=\"b\" type=\"xs:string\"/></xs:sequence>")[16..]}<xs:complexType name=\"C\">${extends("m:B", "")[16..]}"
+        let got = sample("<xs:element name=\"c\" type=\"m:C\"/><xs:element name=\"a\" type=\"m:A\"/>", others)?
+        let c = "pub struct C {\n    @solomonar.Xml(name: \"a\") pub a: i32\n    @solomonar.Xml(name: \"in\") pub r#in: CIn\n    @solomonar.Xml(name: \"b\") pub b: str\n}"
+        if !got.contains(c) { std.test.assert_eq_str(got, c, "") }
+        assert got.contains("        a: 1,\n        r#in: CIn.sample(),\n        b: \"b\",\n") && got.contains("@derive(Copy, Eq, Show, solomonar.Xml)\n@solomonar.Xml(ns: \"urn:example:meters\")\npub struct A {")
+        // Only the types that are used are written.
+        assert !got.contains("struct B {")
+    }
+}
+
+test "types of one name in two namespaces keep their inner types apart" {
+    provide { std.sys.SystemFs } {
+        let first = "<xs:complexType name=\"Foo\"><xs:sequence><xs:element name=\"x\"><xs:complexType><xs:sequence><xs:element name=\"one\" type=\"xs:int\"/></xs:sequence></xs:complexType></xs:element></xs:sequence></xs:complexType>"
+        let other = "<xs:schema xmlns:xs=\"$XSD\" targetNamespace=\"urn:z\" elementFormDefault=\"qualified\">${std.text.replace(first, "one", "two")}</xs:schema>"
+        let w = std.text.replace(meters()?, "<xs:element name=\"Ping\"><xs:complexType/></xs:element>", "$first<xs:element name=\"Ping\"><xs:complexType><xs:sequence><xs:element name=\"p\" type=\"m:Foo\"/><xs:element name=\"q\" type=\"z:Foo\" xmlns:z=\"urn:z\"/></xs:sequence></xs:complexType></xs:element>")
+        let got = generate(std.bytes.of_str(w), [std.bytes.of_str(other)], "a", ["Ping"])?
+        assert got.contains("pub struct FooX {\n    @solomonar.Xml(name: \"one\")") && got.contains("pub struct FooTypeX {\n    @solomonar.Xml(name: \"two\")") && got.contains("pub x: FooTypeX")
+    }
+}
+
+test "what may be anything is marked as not read" {
+    provide { std.sys.SystemFs } {
+        let zone = "<xs:complexType name=\"Zone\"><xs:sequence><xs:any minOccurs=\"0\" maxOccurs=\"unbounded\" namespace=\"##local\" processContents=\"skip\"/></xs:sequence><xs:attribute ref=\"m:Kind\"/></xs:complexType>"
+        let got = sample("<xs:element name=\"zone\" type=\"m:Zone\" nillable=\"true\"/><xs:element name=\"more\" type=\"xs:anyType\" minOccurs=\"0\" maxOccurs=\"unbounded\"/>", zone)?
+        assert got.contains("    /// Not checked: what is in it, which is not read.\n    @solomonar.Xml(name: \"zone\") pub zone: solomonar.Nillable<solomonar.Unread>\n") && got.contains("pub more: Vec<solomonar.Unread>")
+        assert got.contains("        zone: .Value(solomonar.Unread {}),\n        more: [solomonar.Unread {}],\n")
+        // One that has to be there, or has company, is not known.
+        for (from, to) in [(" minOccurs=\"0\"", ""), ("<xs:any ", "<xs:element name=\"a\" type=\"xs:int\" minOccurs=\"0\"/><xs:any ")] {
+            let got = sample("<xs:element name=\"zone\" type=\"m:Zone\"/>", std.text.replace(zone, from, to)) catch { Refused { why } => why.clone(), _ => ? }
+            assert got.contains("`any` is not supported") || got.contains("`attribute` is not supported")
+        }
+    }
 }
 
 priv const DAY: str = "name=\"Day\" type=\"xs:date\""
@@ -183,6 +222,14 @@ test "what is not understood is refused by name" {
             ("<xs:complexType/>", "<xs:complexType><xs:sequence><xs:any/></xs:sequence></xs:complexType>", "Ping: `any`"),
             ("<xs:complexType/>", "<xs:complexType><xs:sequence maxOccurs=\"2\"/></xs:complexType>", "`maxOccurs=\"2\"`"),
             ("<xs:complexType/>", "<xs:complexType><xs:attribute name=\"a\"/></xs:complexType>", "Ping: `attribute`"),
+            ("<xs:complexType/>", extends("m:Gone", ""), "Ping: complexType `Gone`"),
+            ("<xs:complexType/>", extends("m:Reading", "<xs:attribute name=\"a\"/>"), "Ping: `attribute`"),
+            ("<xs:complexType/>", extends("m:Reading", "<xs:sequence><xs:element name=\"peak\" type=\"xs:int\"/></xs:sequence>"), "Ping: two elements would be called `peak`"),
+            ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "extension", "restriction"), "Ping: only an extension is supported"),
+            ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "<xs:complexContent>", "<xs:complexContent mixed=\"true\">"), "`mixed=\"true\"`"),
+            ("<xs:complexType/>", std.text.replace(extends("m:Reading", ""), "complexContent", "simpleContent"), "Ping: `simpleContent`"),
+            ("<xs:complexType/>", "<xs:complexType abstract=\"true\"/>", "`abstract=\"true\"`"),
+            ("<xs:element name=\"Ping\"><xs:complexType/>", "<xs:complexType name=\"A\">${extends("m:B", "")[16..]}<xs:complexType name=\"B\">${extends("m:A", "")[16..]}<xs:element name=\"Ping\">${extends("m:A", "")}", "`A` extends itself"),
             ("<xs:complexType/>", "<xs:complexType mixed=\"true\"/>", "`mixed=\"true\"`"),
             ("<xs:enumeration value=\"\"/>", "<xs:enumeration value=\"natural-gas\"/>", "two values of `Kind` would be called `NaturalGas`"),
             ("<xs:restriction base=\"xs:string\"><xs:maxLength", "<xs:list itemType=\"xs:int\"/><xs:restriction base=\"xs:string\"><xs:maxLength", "only a restriction"),

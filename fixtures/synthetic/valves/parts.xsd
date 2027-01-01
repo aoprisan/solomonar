@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Imports the file that imports it. -->
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parts" targetNamespace="urn:example:parts">
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parts" xmlns:v="urn:example:valves" targetNamespace="urn:example:parts">
   <xs:import namespace="urn:example:valves" schemaLocation="valves.xsd"/>
   <xs:complexType name="State">
-    <xs:sequence>
-      <xs:element name="opening" type="xs:double" nillable="true"/>
-      <xs:element name="flow" type="xs:float" minOccurs="0" maxOccurs="unbounded"/>
-    </xs:sequence>
+    <xs:complexContent mixed="false">
+      <xs:extension base="v:Report">
+        <xs:sequence>
+          <xs:element name="opening" type="xs:double" nillable="true"/>
+          <xs:element name="flow" type="xs:float" minOccurs="0" maxOccurs="unbounded"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
   </xs:complexType>
 </xs:schema>

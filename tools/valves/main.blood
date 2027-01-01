@@ -8,10 +8,10 @@ namespace valves
 priv fn login() -> soapserver.Login { .Token { user: "user", password: "password" } }
 
 /// `SetValve`, SOAP 1.1.
-priv fn on_set_valve(_request: SetValve) -> Result<ValveState, soapserver.Refusal> { .Ok(ValveState.sample()) }
+priv fn on_set_valve(_request: SetValve) -> Result<ValveState, soapserver.Refusal> { try ValveState.sample() }
 
 /// `OldSetValve`, SOAP 1.1.
-priv fn on_old_set_valve(_header: CallerType, _request: SetValve) -> Result<ValveState, soapserver.Refusal> { .Ok(ValveState.sample()) }
+priv fn on_old_set_valve(_header: CallerType, _request: SetValve) -> Result<ValveState, soapserver.Refusal> { try ValveState.sample() }
 
 @derive(Copy)
 pub struct Standin {}
@@ -40,8 +40,9 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn ValveState.sample() -> ValveState {
+priv fn ValveState.sample() -> ValveState fails { soapserver.Refusal } {
     ValveState {
+        at: .Some(soapserver.value("2026-12-31T10:00:00Z")?),
         opening: .Value(1.5),
         flow: [1.5],
     }
@@ -72,6 +73,7 @@ impl solomonar.Message for SetValve {
 @derive(Eq, Show, solomonar.Xml)
 @solomonar.Xml(ns: "")
 pub struct ValveState {
+    @solomonar.Xml(name: "At", ns: "urn:example:valves") pub at: Option<solomonar.DateTime>
     @solomonar.Xml(name: "opening") pub opening: solomonar.Nillable<f64>
     @solomonar.Xml(name: "flow") pub flow: Vec<f32>
 }
