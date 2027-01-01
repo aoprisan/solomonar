@@ -1,11 +1,11 @@
-/// What wsdl2blood writes for attributes, text with attributes, references and groups, against messages written by hand.
+/// What wsdl2blood writes for attributes, text with attributes, references, groups and choices, against messages written by hand.
 namespace parcels
 
 priv const NAMES: str = "xmlns=\"urn:example:parcels\" xmlns:a=\"urn:example:addresses\""
 
-priv fn parcel(attrs: str, weight: str) -> Result<client.Parcel, solomonar.DecodeError> {
+priv fn parcel(attrs: str, weight: str, more: str = "") -> Result<client.Parcel, solomonar.DecodeError> {
     let address = "<a:Address a:checked=\"0\"><a:Street>High St</a:Street><a:Town>Ur</a:Town></a:Address>"
-    try solomonar.decode<client.Parcel>(solomonar.Fragment { name: solomonar.Message.element<client.Parcel>(), xml: "<Parcel $NAMES $attrs><id>4</id><Pickup>09:30:00</Pickup>$weight$address</Parcel>" })
+    try solomonar.decode<client.Parcel>(solomonar.Fragment { name: solomonar.Message.element<client.Parcel>(), xml: "<Parcel $NAMES $attrs><id>4</id><Pickup>09:30:00</Pickup>$weight$address$more</Parcel>" })
 }
 
 test "attributes and references in a reply" {
@@ -19,17 +19,29 @@ test "attributes and references in a reply" {
     assert parcel("id=\"X\"", "<Weight unit=\"lb\">1</Weight>") is .Err(.BadValue { path: "Parcel/Weight/@unit", .. })
 }
 
+test "choices in a reply keep their order" {
+    let weight = "<Weight unit=\"g\">1</Weight>"
+    let events = "<Note>a</Note><Scanned>2026-12-31T10:00:00Z</Scanned><Inner><Box><Box><Empty>1</Empty></Box></Box></Inner><Note/>"
+    let p = parcel("id=\"X\"", weight, "$events<Found>2026-12-31</Found>")?
+    assert p.choice.len() == 4 && p.choice[0] == .Note(.Value("a")) && p.choice[1] is .Scanned(_) && p.choice[3] == .Note(.Value(""))
+    assert p.choice[2] is .Inner(b) && b.choice is .Box(c) && c.choice is .Box(d) && d.choice == .Empty(true)
+    assert p.choice2 is .Some(.Found(_))
+    assert parcel("id=\"X\"", weight) is .Ok(p) && p.choice.is_empty() && p.choice2 is .None
+    assert parcel("id=\"X\"", weight, "<Lost>1</Lost><Found>2026-12-31</Found>") is .Err(.UnexpectedElement { .. })
+    assert parcel("id=\"X\"", weight, "<Inner/>") == .Err(.Missing { path: "Parcel/Inner/(Box|Empty)", found: .None })
+}
+
 test "and in a request" {
     let address = client.Address { street: "S", town: "T", country: .None, checked: .Some(true) }
     let request = client.SendParcel {
         address: [address], weight: client.Weight { value: decimal.Decimal.parse("2")?, unit: .Kg, value_attr: .None },
-        remark: .Some(.Nil), password: .Some(std.Redacted.new("hunter2")), lang: .Some("ro"),
+        remark: .Some(.Nil), password: .Some(std.Redacted.new("hunter2")), lang: .Some("ro"), choice: .LockerId(12),
     }
     assert !"$request".contains("hunter2")
     let w = solomonar.Writer.new()
     solomonar.encode(request, mut w)?
     let text = std.text.from_utf8_lossy(solomonar.Writer.into_bytes(move w))
-    for part in ["password=\"hunter2\" xml:lang=\"ro\">", "checked=\"true\"><Street>S</Street><Town>T</Town></Address>", "<Weight unit=\"kg\">2</Weight>"] {
+    for part in ["password=\"hunter2\" xml:lang=\"ro\">", "checked=\"true\"><Street>S</Street><Town>T</Town></Address>", "<Weight unit=\"kg\">2</Weight>", "<LockerId>12</LockerId></SendParcel>"] {
         if !text.contains(part) { std.test.assert_eq_str(text, part, "") }
     }
     let memory = soapserver.Memory.new()

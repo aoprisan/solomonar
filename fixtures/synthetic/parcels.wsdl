@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Made up: attributes, text with attributes, references and groups. -->
+<!-- Made up: attributes, text with attributes, references, groups and choices. -->
 <wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap12/"
     xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:example:parcels" xmlns:a="urn:example:addresses" targetNamespace="urn:example:parcels">
   <wsdl:types>
@@ -22,6 +22,8 @@
       <xs:simpleType name="Unit"><xs:restriction base="xs:string"><xs:enumeration value="kg"/><xs:enumeration value="g"/></xs:restriction></xs:simpleType>
       <xs:complexType name="Amount"><xs:simpleContent><xs:extension base="xs:decimal"><xs:attribute name="unit" type="p:Unit" use="required"/></xs:extension></xs:simpleContent></xs:complexType>
       <xs:complexType name="Weight"><xs:simpleContent><xs:extension base="p:Amount"><xs:attribute name="value" type="xs:int" default="0"/></xs:extension></xs:simpleContent></xs:complexType>
+      <xs:complexType name="Person"><xs:sequence><xs:element name="Name" type="xs:string"/><xs:element name="Pin" type="xs:string"/></xs:sequence></xs:complexType>
+      <xs:complexType name="Box"><xs:choice><xs:element name="Box" type="p:Box"/><xs:element name="Empty" type="xs:boolean"/></xs:choice></xs:complexType>
       <xs:attributeGroup name="Marks">
         <xs:attribute name="version" type="xs:string" fixed="2"/>
         <xs:attribute name="id" use="required"><xs:simpleType><xs:restriction base="xs:string"><xs:maxLength value="8"/></xs:restriction></xs:simpleType></xs:attribute>
@@ -33,6 +35,7 @@
             <xs:element ref="a:Address" maxOccurs="2"/>
             <xs:element name="Weight" type="p:Weight"/>
             <xs:element ref="a:Remark" minOccurs="0"/>
+            <xs:choice><xs:element name="Person" type="p:Person"/><xs:element name="LockerId" type="xs:int"/><xs:element ref="a:Address"/></xs:choice>
           </xs:sequence>
           <xs:attribute name="password" type="xs:string"/>
           <xs:attribute ref="xml:lang"/>
@@ -43,6 +46,10 @@
           <xs:complexContent><xs:extension base="p:Thing">
             <xs:sequence>
               <xs:element name="Pickup" type="xs:time"/><xs:element name="Weight" type="p:Weight" nillable="true"/><xs:element ref="a:Address"/>
+              <xs:choice minOccurs="0" maxOccurs="unbounded">
+                <xs:element name="Scanned" type="xs:dateTime"/><xs:choice><xs:element name="Note" type="xs:string" nillable="true"/><xs:element name="Inner" type="p:Box"/></xs:choice>
+              </xs:choice>
+              <xs:choice minOccurs="0"><xs:element name="Lost" type="xs:boolean"/><xs:element name="Found" type="xs:date"/></xs:choice>
             </xs:sequence>
             <xs:attribute name="sent" type="xs:date"/>
           </xs:extension></xs:complexContent>

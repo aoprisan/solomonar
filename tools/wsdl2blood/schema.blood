@@ -329,12 +329,17 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     let sample = Sample { owner: name.clone(), code: "", uses: [], endless: false }
     g.inside.push(name.clone())
     let all = elements_of(g, f, ns, at, "name final block", [])?
+    let choices: u64 = 0
     // Attributes last: where one shares its name with an element, it is the one to get another.
     for attrs in [false, true] {
         for p in all {
             if (p.role is .Attr) != attrs { continue }
             let (field, code, own) = match p.role {
                 .Child => write_field(mut g, p, name, ns, mut sample)?
+                .Choice => {
+                    choices += 1
+                    write_choice(mut g, p, name, ns, choices, mut sample)?
+                }
                 .Attr => write_attribute(mut g, p, name, taken, mut sample)?
                 .Text => write_text(mut g, p, name, taken, mut sample)?
             }
@@ -347,14 +352,16 @@ priv fn write_struct(mut g: Gen, f: solomonar.Fragment, ns: str, name: str, at: 
     g.inside.truncate(g.inside.len() - 1)
     g.samples.push(sample)
     set_traits(mut g, name, traits)
-    let derived = match traits { .CopyAndEq => "Copy, Eq, ", .OnlyEq => "Eq, ", .Neither => "" }
     let body = if fields == "" { "{}" } else { "{\n$fields}" }
-    g.out.push("\n@derive(${derived}Show, solomonar.Xml)\n@solomonar.Xml(ns: ${quoted(ns)?})\npub struct $name $body\n")
+    g.out.push("\n@derive(${derived(traits)}Show, solomonar.Xml)\n@solomonar.Xml(ns: ${quoted(ns)?})\npub struct $name $body\n")
     traits
 }
 
 @derive(Copy)
-priv enum Role { Child, Attr, Text }
+priv enum Role { Child, Choice, Attr, Text }
+
+/// What a `@derive` starts with.
+priv fn derived(traits: Traits) -> str { match traits { .CopyAndEq => "Copy, Eq, ", .OnlyEq => "Eq, ", .Neither => "" } }
 
 /// An element of a type, with the namespace it is in and the place of the type that declares it. Or an attribute, or
 /// the `extension` or `restriction` whose base says what the type's own text is.
@@ -393,7 +400,7 @@ priv fn elements_of(g: Gen, f: solomonar.Fragment, ns: str, at: str, known: str,
     }
     for s in inside {
         match s.name.local {
-            "sequence" | "group" => add_elements(g, mut out, s, ns, at, 0)?
+            "sequence" | "group" | "choice" => add_elements(g, mut out, s, ns, at, 0)?
             "attribute" | "attributeGroup" => add_attributes(g, mut out, s, at, 0)?
             other => fail Refused { why: "$at: `$other` is not supported" }
         }
@@ -417,6 +424,10 @@ priv fn add_elements(g: Gen, mut out: Vec<Part>, f: solomonar.Fragment, ns: str,
     if f.name.local == "group" {
         let found = group(g, f, at, depth)?
         for s in parts(open(found.xml)?, at)? { add_elements(g, mut out, s, found.inner, at, depth + 1)? }
+        return
+    }
+    if f.name.local == "choice" {
+        out.push(Part { xml: f.clone(), ns: ns.clone(), of: at.clone(), role: .Choice })
         return
     }
     if f.name.local != "sequence" { fail Refused { why: "$at: `${f.name.local}` is not supported" } }
@@ -531,9 +542,23 @@ priv fn write_text(mut g: Gen, p: Part, owner: str, taken: [str], mut sample: Sa
     (field, "${not_checked(kind.unchecked)}    @solomonar.Xml(text: true) pub $field: $ty\n", traits)
 }
 
-/// A field's name, its lines of code, and what it can derive. `owner_ns` is the namespace that the struct `owner`
-/// says its elements are in.
-priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+/// An element as the type of a field, before it is said how often it may be there.
+priv struct Typed {
+    /// As it stands where it is used, with `minOccurs` and `maxOccurs`.
+    priv here: solomonar.Element
+    priv name: solomonar.Name
+    priv at: str
+    priv ty: str
+    priv traits: Traits
+    priv value: str
+    priv kind: BloodType
+    /// Whether the type is inside itself here, and so has to end where it can.
+    priv again: bool
+    priv nillable: bool
+}
+
+/// The type of the element `p` of the struct `owner`.
+priv fn typed(mut g: Gen, p: Part, owner: str) -> Typed fails { Refused } {
     let (f, ns, inside) = (p.xml.clone(), p.ns.clone(), p.of.clone())
     let here = open(f)?
     let (e, inner, local) = (here.clone(), ns.clone(), here.attr("", "name") ?? "")
@@ -558,49 +583,121 @@ priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: 
     let at = "$inside/$local"
     only(here, "name ref type minOccurs maxOccurs nillable", at)?
     let kind = type_of(mut g, f, e, inner, Inline { key, wanted }, at)?
-    let ty = kind.name.clone()
-    let traits = kind.traits
-    let value = text_value(kind, local)?
+    let (ty, traits, value) = (kind.name.clone(), kind.traits, text_value(kind, local)?)
     // A type inside itself has to end somewhere, and it can only where it may be missing.
     let again = g.inside.contains(ty)
     for s in g.samples { if s.owner == ty && s.endless { again = true } }
-    let missing = false
     if ty == "str" && is_secret(local)? {
         value = "std.Redacted.new($value)"
         ty = "std.Redacted<str>"
         traits = .Neither
     }
+    let nillable = false
     if e.attr("", "nillable") is .Some(n) {
-        let nillable = solomonar.Scalar.from_xsd<bool>(n) ?? { fail Refused { why: "$at: nillable=\"$n\" is not a boolean" } }
+        nillable = solomonar.Scalar.from_xsd<bool>(n) ?? { fail Refused { why: "$at: nillable=\"$n\" is not a boolean" } }
         if nillable {
             ty = "solomonar.Nillable<$ty>"
             value = if again { ".Nil" } else { ".Value($value)" }
-            missing = true
         }
     }
-    let unchecked = kind.unchecked.clone()
-    let least = here.attr("", "minOccurs") ?? "1"
-    let most = here.attr("", "maxOccurs") ?? "1"
+    Typed { here, name: solomonar.Name { uri: ns, local }, at, ty, traits, value, kind, again, nillable }
+}
+
+/// Makes an `Option` or a `Vec` of `t` where `here` says so. Gives what is not checked about that.
+priv fn repeat(mut t: Typed, mut sample: Sample) -> str fails { Refused } {
+    let least = t.here.attr("", "minOccurs") ?? "1"
+    let most = t.here.attr("", "maxOccurs") ?? "1"
     if least != "0" && least != "1" || most == "0" {
-        fail Refused { why: "$at: minOccurs=\"$least\" maxOccurs=\"$most\" is not supported" }
+        fail Refused { why: "${t.at}: minOccurs=\"$least\" maxOccurs=\"$most\" is not supported" }
     }
+    let unchecked = ""
     if most != "1" {
-        ty = "Vec<$ty>"
-        value = if again && least == "0" { "[]" } else { "[$value]" }
-        traits = both(traits, .OnlyEq)
-        if most != "unbounded" { let _ = solomonar.Scalar.from_xsd<u32>(most) ?? { fail Refused { why: "$at: maxOccurs=\"$most\" is not a number" } } }
-        if least == "1" || most != "unbounded" { unchecked = "${if unchecked == "" { "" } else { "$unchecked, " }}$least to $most times" }
+        t.ty = "Vec<${t.ty}>"
+        t.value = if t.again && least == "0" { "[]" } else { "[${t.value}]" }
+        t.traits = both(t.traits, .OnlyEq)
+        if most != "unbounded" { let _ = solomonar.Scalar.from_xsd<u32>(most) ?? { fail Refused { why: "${t.at}: maxOccurs=\"$most\" is not a number" } } }
+        if least == "1" || most != "unbounded" { unchecked = "$least to $most times" }
     } else if least == "0" {
-        ty = "Option<$ty>"
-        value = if again { ".None" } else { ".Some($value)" }
+        t.ty = "Option<${t.ty}>"
+        t.value = if t.again { ".None" } else { ".Some(${t.value})" }
     }
-    if again && !missing && least == "1" { sample.endless = true }
+    if t.again && !t.nillable && least == "1" { sample.endless = true }
+    unchecked
+}
+
+/// Notes the struct that a field's value is made of, if that is how it is made.
+priv fn note_use(mut sample: Sample, value: str, kind: BloodType) {
     if value.contains(kind.sample) && kind.sample == sample_call(kind.name) { sample.uses.push(kind.name.clone()) }
-    let field = snake(local)?
-    sample.code.push("        $field: $value,${doubt(kind)}\n")
-    let note = not_checked(unchecked)
-    let other = if ns == owner_ns { "" } else { ", ns: ${quoted(ns)?}" }
-    (field, "$note    @solomonar.Xml(name: ${quoted(local)?}$other) pub $field: $ty\n", traits)
+}
+
+/// A field's name, its lines of code, and what it can derive. `owner_ns` is the namespace that the struct `owner`
+/// says its elements are in.
+priv fn write_field(mut g: Gen, p: Part, owner: str, owner_ns: str, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let t = typed(mut g, p, owner)?
+    let times = repeat(mut t, mut sample)?
+    note_use(mut sample, t.value, t.kind)
+    let field = snake(t.name.local)?
+    sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
+    let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
+    (field, "${not_checked(joined(t.kind.unchecked, times))}    @solomonar.Xml(name: ${quoted(t.name.local)?}$other) pub $field: ${t.ty}\n", t.traits)
+}
+
+priv fn joined(a: str, b: str) -> str { if a == "" || b == "" { "$a$b" } else { "$a, $b" } }
+
+/// The elements of a choice, and of the choices in it that change nothing.
+priv fn add_options(mut out: Vec<Part>, p: Part, e: solomonar.Element) fails { Refused } {
+    for o in parts(e, p.of)? {
+        match o.name.local {
+            "element" => out.push(Part { xml: o.clone(), ns: p.ns.clone(), of: p.of.clone(), role: .Child })
+            "choice" => {
+                let inner = open(o)?
+                only(inner, "", "${p.of}: a `choice` in a `choice`")?
+                add_options(mut out, p, inner)?
+            }
+            other => fail Refused { why: "${p.of}: `$other` in a `choice` is not supported" }
+        }
+    }
+}
+
+/// `write_field` for an `xs:choice`, which becomes an enum. `number` tells it from others in the same struct.
+priv fn write_choice(mut g: Gen, p: Part, owner: str, owner_ns: str, number: u64, mut sample: Sample) -> (str, str, Traits) fails { Refused } {
+    let here = open(p.xml)?
+    let at = "${p.of}: a `choice`"
+    only(here, "minOccurs maxOccurs", at)?
+    let suffix = if number == 1 { "" } else { "$number" }
+    // The struct is being written for the first time, and so is this.
+    let name = match claim(mut g, "choice $owner $number", "${owner}Choice$suffix", at)? { .Err(done) => done.name.clone(), .Ok(n) => n.clone() }
+    let options: Vec<Part> = []
+    add_options(mut options, p, here)?
+    if options.is_empty() { fail Refused { why: "$at of nothing" } }
+    let body = ""
+    let taken: Vec<str> = []
+    let traits: Traits = .CopyAndEq
+    // For the sample: the first that ends, or else the first.
+    let (value, kind, again) = ("", scalar_type("bool"), true)
+    for o in options {
+        let t = typed(mut g, o, owner)?
+        for key in ["minOccurs", "maxOccurs"] { if (t.here.attr("", key) ?? "1") != "1" { fail Refused { why: "${t.at}: `$key=\"${t.here.attr("", key) ?? ""}\"` in a `choice` is not supported" } } }
+        let variant = pascal(t.name.local)?
+        if taken.contains(variant) { fail Refused { why: "$at: two of its elements would be called `$variant`" } }
+        taken.push(variant.clone())
+        traits = both(traits, t.traits)
+        let other = if t.name.uri == owner_ns { "" } else { ", ns: ${quoted(t.name.uri)?}" }
+        body.push("${not_checked(t.kind.unchecked)}    @solomonar.Choice(name: ${quoted(t.name.local)?}$other) $variant { value: ${t.ty} }\n")
+        let endless = t.again && !t.nillable
+        if value == "" || again && !endless {
+            value = ".$variant(${t.value})"
+            kind = t.kind.clone()
+            again = endless
+        }
+    }
+    g.out.push("\n@derive(${derived(traits)}Show, solomonar.Choice)\n@solomonar.Choice(ns: ${quoted(owner_ns)?})\npub enum $name {\n$body}\n")
+    let t = Typed { here, name: solomonar.Name { uri: "", local: "" }, at, ty: name, traits, value, kind, again, nillable: false }
+    let times = repeat(mut t, mut sample)?
+    note_use(mut sample, t.value, t.kind)
+    let field = "choice$suffix"
+    sample.code.push("        $field: ${t.value},${doubt(t.kind)}\n")
+    (field, "${not_checked(times)}    @solomonar.Xml(choice: true) pub $field: ${t.ty}\n", t.traits)
 }
 
 /// A text for the element `local`, of a length that is allowed.
