@@ -1,0 +1,52 @@
+/// `?wsdl` over real connections.
+namespace solomonar.server
+
+priv const A_WSDL: str = "<w:definitions xmlns:w=\"http://schemas.xmlsoap.org/wsdl/\"/>"
+priv const AN_XSD: str = "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\"/>"
+
+priv fn settings_with(path: str, file: str, move imports: Vec<(str, Vec<u8>)>) -> Settings {
+    Settings { port: 0, path: path.clone(), wsdl: .Some(Wsdl { file: std.bytes.of_str(file), imports: move imports }) }
+}
+
+/// The status, `Allow` and what is sent.
+priv fn fetch(port: u16, path: str, method: http.Method = .Get) -> (u16, str, str) needs { http.Client } {
+    let .Ok(got) = (try http.Client.execute(http.ClientRequest { method, ..http.ClientRequest.get("http://127.0.0.1:$port$path") })) else { return (0, "", "") }
+    (got.status, got.header("Allow") ?? "", std.text.from_utf8_lossy(got.body))
+}
+
+test "the WSDL and what it imports" {
+    provide { Live, Logins.Nobody, http.Client.Reactor(PLAIN), Meeting(std.sync.Latch.new(1)) } {
+        let imports: Vec<(str, Vec<u8>)> = [("types/a.xsd", std.bytes.of_str(AN_XSD)), ("b.wsdl", std.bytes.of_str(A_WSDL))]
+        with_server(settings_with("/v1/echo", A_WSDL, move imports)) { port =>
+            for q in ["wsdl", "WSDL"] { assert fetch(port, "/v1/echo?$q") == (200, "", A_WSDL.clone()) }
+            assert fetch(port, "/v1/types/a.xsd") == (200, "", AN_XSD.clone()) && fetch(port, "/v1/b.wsdl").2 == A_WSDL
+            assert fetch(port, "/v1/echo?wsdl", .Head) == (200, "", "")
+            for q in ["", "?", "?wsdl2", "?xsd=types/a.xsd", "?wsdl&a"] { assert fetch(port, "/v1/echo$q") == (405, "POST", "Method Not Allowed\n") }
+            for p in ["/types/a.xsd", "/v1/types/", "/v1/types/../types/b.xsd", "/v1/?wsdl", "/?wsdl", "/v1/types/a%2Exsd"] { assert fetch(port, p).0 == 404 }
+            // The operations are where they were.
+            assert echo(port, "a", "/v1/echo") is .Ok(_) && echo(port, "a", "/v1/echo?wsdl") is .Ok(_)
+            assert echo(port, "a", "/v1/b.wsdl") is .Err(.NotSoap { status: 405, .. })
+        }?
+    }
+}
+
+test "what is not published" {
+    provide { Live } {
+        let good = std.bytes.of_str(AN_XSD)
+        let all: Vec<Settings> = []
+        for file in ["", "ana made-up", AN_XSD, "<definitions/>", "$A_WSDL<", "<!DOCTYPE a>$A_WSDL", "<a>$A_WSDL</a>"] { all.push(settings_with("/echo", file, [])) }
+        for name in ["", "/a", "../a", "a/../b", "./a", "a//b", "a b", "a?b", "a{b}", "echo"] { all.push(settings_with("/echo", A_WSDL, [(name.clone(), good.clone())])) }
+        all.push(settings_with("/echo", A_WSDL, [("a", good.clone()), ("a", good.clone())]))
+        all.push(settings_with("/echo", A_WSDL, [("a", std.bytes.of_str("<key/>"))]))
+        for s in move all {
+            let refused: Option<ServeError> = try {
+                let (server, handle) = bind(move s)?
+                handle.release()
+                let Server { bound, .. } = move server
+                http.BoundServer.close(move bound)
+                .None
+            } catch { e => .Some(e) }
+            assert refused == .Some(.BadWsdl)
+        }
+    }
+}

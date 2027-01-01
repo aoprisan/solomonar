@@ -1,0 +1,59 @@
+/// The WSDL, for clients that ask for it with `?wsdl`.
+namespace solomonar.server
+
+/// What is sent as it is, to anybody who asks: no login protects it. The server never looks at a disk for it.
+pub struct Wsdl {
+    /// The address in it, of `soap:address`, should be the one that clients are to use.
+    pub file: Vec<u8>
+    /// The schemas and WSDLs that it imports from files of their own, each with its path from where the WSDL is. For
+    /// `schemaLocation="types/a.xsd"` that is `types/a.xsd`. One import `b.xsd` in there is `types/b.xsd`.
+    pub imports: Vec<(str, Vec<u8>)> = []
+}
+
+/// A file and the path it is at.
+priv struct Published { path: str, file: Vec<u8> }
+
+/// Every file with its path, the WSDL itself first. A client takes relative places from the last `/` of the service's path.
+priv fn publish(service_path: str, wsdl: Option<Wsdl>) -> Vec<Published> fails { ServeError } {
+    let .Some(w) = wsdl else { return [] }
+    if !is_description(w.file, false) { fail .BadWsdl }
+    let out: Vec<Published> = [Published { path: service_path.clone(), file: w.file.clone() }]
+    let folder = service_path[..(service_path.rfind("/") ?? 0) + 1]
+    for (name, file) in w.imports {
+        let path = "$folder$name"
+        // A client would not ask for these as they are written.
+        for part in std.text.split(name, "/") { if part == "" || part == "." || part == ".." { fail .BadWsdl } }
+        if !is_plain_path(path) || !is_description(file, true) { fail .BadWsdl }
+        for p in out { if p.path == path { fail .BadWsdl } }
+        out.push(Published { path, file: file.clone() })
+    }
+    out
+}
+
+/// Whether it is a WSDL 1.1 file, or a schema where that may be. It guards against publishing some other file by mistake.
+priv fn is_description(file: [u8], may_be_schema: bool) -> bool {
+    let doc = solomonar.to_utf8(file) ?? file.to_vec()
+    let r = solomonar.Reader.of_bytes(doc, solomonar.Limits { max_bytes: doc.len() })
+    let found = false
+    loop {
+        let .Ok(pull) = (try r.next()) else { return false }
+        match pull {
+            .Event { event: .Start { name, .. } } => {
+                if !found && !name.is_named("http://schemas.xmlsoap.org/wsdl/", "definitions") && !(may_be_schema && name.is_named("http://www.w3.org/2001/XMLSchema", "schema")) { return false }
+                found = true
+            }
+            .Event { .. } => {}
+            .Eof | .NeedMore => return found
+        }
+    }
+}
+
+/// The reply to a GET. `index` is where the file is in what `publish` gave.
+priv fn send_file(all: [Published], index: u64, query: [u8]) -> http.Response {
+    // The path of the service itself is there for POST, but for this one question.
+    if index >= all.len() || index == 0 && std.text.ascii_lower_str(std.text.from_utf8_lossy(query)) != "wsdl" {
+        return http.Response.status(405).with_header("Allow", "POST")
+    }
+    // Without a charset, so that the file's own declaration counts.
+    http.Response.bytes(200, all[index].file.clone()).with_content_type("text/xml").with_header("X-Content-Type-Options", "nosniff")
+}

@@ -435,6 +435,12 @@ Run on 2027-01-01 on Blood 0.0.30. "Test" and "run" as above; the Python client 
   Blood 0.0.30). A right password does not set the count back: next to a client that calls all the time, guesses would never
   reach the limit (test). Of 1600 guesses over 32 connections, 20 were checked and 1580 got a 429 (run).
 
+- **zeep 5.0.1, a Python client, used a service with only its `?wsdl` address** (run): it read the WSDL and two schemas that import
+  each other, and got an answer, a fault, and the refusal of a wrong password, with a UsernameToken as text and a Timestamp. The
+  service was written by `--handlers` from `valves.wsdl`, to which an address was added, and from which went two things that
+  lead nowhere on purpose: an import, and a part of a message.
+- **A route for GET in Blood's router takes HEAD too**, and a second one for HEAD with the same id is a conflict (run).
+
 ### Code for it from a WSDL
 
 - **`wsdl2blood --handlers` against the client that wsdl2blood writes** (test): `parcels.wsdl` and `valves.wsdl`, with one and
