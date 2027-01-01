@@ -1,9 +1,11 @@
 # Changes
 
-## Unreleased
+## 0.4.2
+
+Lets .NET clients call operations of `solomonar.server` that have no reply. The client and wsdl2blood are the same.
 
 - `solomonar.server` sends no Content-Type with the empty 202 for an operation without a reply. With one, the WCF client of .NET
-  failed there, though the operation was done.
+  failed there, though the operation was done, so a program that tries again may have done it twice.
 - The server was tried with the WCF client of .NET 10, and nothing else had to change: [what was tried](docs/FINDINGS.md#logins-limits-and-a-stop).
 
 ## 0.4.1
