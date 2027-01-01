@@ -42,7 +42,7 @@ priv fn ask<S: soapserver.Service>(s: S, path: str, body: str, action: str = "ur
 priv struct Refusing {}
 impl soapserver.Service for Refusing {
     fn operations(_: Refusing, path: str) -> Vec<soapserver.Operation> { soapserver.Service.operations(Standin {}, path) }
-    fn reply(_: Refusing, _: str, _: Option<solomonar.Fragment>, _: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+    fn reply(_: Refusing, _: str, _: [solomonar.Fragment], _: solomonar.Fragment) -> str fails { soapserver.Refusal } {
         fail soapserver.refuse("too <heavy>", ParcelRefused { reason: "9 kg", allowed: .None })
     }
 }
@@ -112,10 +112,24 @@ test "the written client and the written stand-in, over loopback" {
             let track = client.Track { choice: .Empty(true) }
             assert (try client.track(at(port, "/ok"), track)) is .Ok(_)
             assert (try client.track(at(port, "/fault"), track)) is .Err(.Fault { fault, .. }) && fault.detail is .None
+            let headers = client.CountHeaders { session: client.Session { key: "k", until: .None }, origin: client.Origin { country: "RO" } }
+            assert (try client.count(at(port, "/ok"), headers, client.Count {})) is .Ok(a) && a.value.total == 1 && (try a.headers.find_as<client.Session>()) is .Ok(.Some(s)) && s.key == "Key"
             assert (try client.track(at(port, "/hang-up"), track)) is .Err(.Transport { sent: .Maybe, .. })
             stop.store(true, .Release)
             std.tasks.Task.join(move server)
         }
         assert ended is .Ok(true)
+    }
+}
+
+test "each of the headers has to be there" {
+    let session = "<Session xmlns=\"urn:example:parcels\"><Key>k</Key></Session>"
+    let origin = "<Origin xmlns=\"urn:example:addresses\"><Country>RO</Country></Origin>"
+    for (headers, want) in [("$origin$session", "<Total>1</Total>"), (session.clone(), "no Origin header"), (origin.clone(), "no Session header"), ("", "no Session header"), ("$session<Origin e:mustUnderstand=\"1\" xmlns=\"urn:example:addresses\"/>", "Origin/Country")] {
+        let doc = "<e:Envelope xmlns:e=\"http://www.w3.org/2003/05/soap-envelope\"><e:Header>$headers</e:Header><e:Body><Count xmlns=\"urn:example:parcels\"/></e:Body></e:Envelope>"
+        let memory = soapserver.Memory.new()
+        let r = soapserver.Request { path: "/ok", headers: [("content-type", "application/soap+xml; action=\"urn:example:Count\"")], body: std.bytes.of_str(doc) }
+        let said = std.text.from_utf8_lossy(soapserver.answer(Standin {}, r, std.time.Timestamp { ns: 0 }, mut memory).body)
+        assert said.contains(want) && said.contains("<Key>Key</Key>") == want.starts_with("<Total")
     }
 }

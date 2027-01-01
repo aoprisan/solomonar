@@ -17,7 +17,10 @@ nillable, repeated, nested), choices, references to elements and groups, attribu
 solomonar has, enumerations, and other restrictions. A rule that the code cannot check, such as a pattern, becomes a
 `Not checked:` comment on the field.
 
-- **SOAP header:** an operation that takes one gets a `header` parameter.
+- **SOAP headers:** an operation that takes one gets a `header` parameter. For several it is `headers`, a struct with a
+  field for each.
+- **Headers of a reply:** the function gives a `solomonar.Answer`, with the reply in `value`.
+  `answer.headers.find_as<Session>()` reads one, and is `.None` if the server did not send it.
 - **Policy:** exactly one is known, HTTPS with a user name, a password and a timestamp. The comment on each
   call under it says how to set `auth`.
 - **Schemas in other files** are read when the import is a relative path to an `.xsd`. Nothing is fetched.
@@ -46,8 +49,7 @@ solomonar has, enumerations, and other restrictions. A rule that the code cannot
 - **`xs:all`**, elements in any order, is a struct marked `any_order: true`.
 - **`xs:integer`** is an `i64`; a longer number in a reply is an error.
 
-Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, headers
-in replies, an `any` before other elements, attributes with a namespace by `form`, other restrictions of types, and any other WS-Policy or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
+Anything else stops it, with the place and the reason, and no code is written: rpc or encoded style, an `any` before other elements, attributes with a namespace by `form`, other restrictions of types, and any other WS-Policy or WS-Addressing rule. Unused parts of a schema do not matter, and naming operations leaves out the rest.
 
 - **Declared faults** become types, named above the function. `fault.detail_as<ParcelRefused>()` reads one. It is an
   `Option`, as a server can always give another fault. A fault that cannot be written does not stand in the way of its

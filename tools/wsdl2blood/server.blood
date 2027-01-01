@@ -6,11 +6,19 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
     let versions = match o.versions { "1.1" => ".V11", "1.2" => ".V12", _ => ".V11, .V12" }
     let more = ""
     if o.login { more.push(", login: login()") }
-    if t.header is .Some(head) { more.push(", header: .Some(solomonar.Message.element<$head>())") }
+    if !t.headers.is_empty() { more.push(", headers: [${std.text.join(["solomonar.Message.element<$h>()" for h in t.headers], ", ")}]") }
     if t.reply is .None { more.push(", one_way: true") }
     c.table.push("            soapserver.Operation { name: $name, action: ${quoted(o.action)?}, versions: [$versions], request: solomonar.Message.element<${t.request}>()$more },\n")
     let on = "on_${snake(o.name)?}"
-    let (parameter, argument) = if t.header is .Some(head) { ("_header: $head, ", "soapserver.read_header<$head>(header)?, ") } else { ("", "") }
+    let (parameter, argument) = match t.headers.len() {
+        0 => ("", "")
+        1 => ("_header: ${t.headers[0]}, ", "soapserver.read_header<${t.headers[0]}>(headers)?, ")
+        _ => {
+            let fields: Vec<str> = []
+            for h in t.headers { fields.push("${snake(h)?}: soapserver.read_header<$h>(headers)?") }
+            ("_headers: ${t.together}, ", "${t.together} { ${std.text.join(fields, ", ")} }, ")
+        }
+    }
     let asked = "$on(${argument}soapserver.read<${t.request}>(body)?)"
     c.arms.push("            $name => soapserver.${if t.reply is .None { "done" } else { "write" }}($asked)?\n")
     let (gives, answer) = match t.reply { .Some(reply) => (" -> Result<$reply, soapserver.Refusal>", " ${sample_call(reply)} "), .None => (" -> Result<(), soapserver.Refusal>", " .Ok(()) ") }
@@ -19,6 +27,11 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
         c.declared.push("            $name => soapserver.write<${t.faults[0]}>(${sample_call(t.faults[0])})?\n")
         c.roots.push(t.faults[0].clone())
     }
+    if !t.reply_headers.is_empty() {
+        let written = ["$${soapserver.write<$h>(${sample_call(h)})?}" for h in t.reply_headers]
+        c.reply_headers.push("            $name => \"${std.text.join(written, "")}\"\n")
+        for h in t.reply_headers { c.roots.push(h.clone()) }
+    }
     c.login = c.login || o.login
     if t.reply is .Some(reply) { c.roots.push(reply.clone()) }
 }
@@ -26,14 +39,16 @@ priv fn add_operation(mut c: ServerCode, o: Operation, t: OperationTypes) fails 
 priv fn write_server(g: Gen, c: ServerCode, namespace_name: str) -> str {
     let login = if c.login { "\n/// What a caller has to log in with. Made up: change it, but not to a password in use anywhere.\npriv fn login() -> soapserver.Login { .Token { user: \"user\", password: \"password\" } }\n" } else { "" }
     let failing = failing(g)
-    let (replies, declared) = (c.replies.clone(), c.declared.clone())
+    let (replies, declared, reply_headers) = (c.replies.clone(), c.declared.clone(), c.reply_headers.clone())
     for r in c.roots {
         let made = if failing.contains(r) { "try $r.sample()" } else { ".Ok($r.sample())" }
         replies = std.text.replace(replies, sample_call(r), made)
         declared = std.text.replace(declared, sample_call(r), made)
+        reply_headers = std.text.replace(reply_headers, sample_call(r), made)
     }
     if declared != "" { declared = "\n    fn declared(_: Standin, operation: str) -> str fails { soapserver.Refusal } {\n        match operation {\n$declared            _ => \"\"\n        }\n    }\n" }
-    let how = if declared == "" { "" } else { "\n/// For a declared fault, answer `.Err(soapserver.refuse(\"..\", ..))` with its type." }
+    if reply_headers != "" { declared.push("\n    fn reply_headers(_: Standin, operation: str) -> str fails { soapserver.Refusal } {\n        match operation {\n$reply_headers            _ => \"\"\n        }\n    }\n") }
+    let how = if c.declared == "" { "" } else { "\n/// For a declared fault, answer `.Err(soapserver.refuse(\"..\", ..))` with its type." }
     "/// A stand-in for a service, for tests. Written by wsdl2blood; change the `on_` functions to answer something
 /// else. To refuse a request, answer `.Err(.Sender { why: \"..\" })`.$how
 ///
@@ -49,7 +64,7 @@ impl soapserver.Service for Standin {
 ${c.table}        ]
     }
 
-    fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+    fn reply(_: Standin, operation: str, headers: [solomonar.Fragment], body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
         match operation {
 ${c.arms}            _ => fail .Receiver { why: \"no such operation\" }
         }

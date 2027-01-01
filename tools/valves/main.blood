@@ -20,14 +20,14 @@ impl soapserver.Service for Standin {
     fn operations(_: Standin, _: str) -> Vec<soapserver.Operation> {
         [
             soapserver.Operation { name: "SetValve", action: "urn:example:Set", versions: [.V11], request: solomonar.Message.element<SetValve>(), login: login() },
-            soapserver.Operation { name: "OldSetValve", action: "urn:example:Set", versions: [.V11], request: solomonar.Message.element<SetValve>(), header: .Some(solomonar.Message.element<CallerType>()) },
+            soapserver.Operation { name: "OldSetValve", action: "urn:example:Set", versions: [.V11], request: solomonar.Message.element<SetValve>(), headers: [solomonar.Message.element<CallerType>()] },
         ]
     }
 
-    fn reply(_: Standin, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+    fn reply(_: Standin, operation: str, headers: [solomonar.Fragment], body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
         match operation {
             "SetValve" => soapserver.write(on_set_valve(soapserver.read<SetValve>(body)?))?
-            "OldSetValve" => soapserver.write(on_old_set_valve(soapserver.read_header<CallerType>(header)?, soapserver.read<SetValve>(body)?))?
+            "OldSetValve" => soapserver.write(on_old_set_valve(soapserver.read_header<CallerType>(headers)?, soapserver.read<SetValve>(body)?))?
             _ => fail .Receiver { why: "no such operation" }
         }
     }

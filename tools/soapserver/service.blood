@@ -34,10 +34,12 @@ pub const BEHAVIOURS: [str; 14] = ["ok", "fault", "html", "error-status", "other
 pub trait Service {
     /// What is offered at `path`; nothing is a 404.
     fn operations(s: Self, path: str) -> Vec<Operation>
-    /// The reply to `body` as one element. `header` is the one that the operation asks for.
-    fn reply(s: Self, operation: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { Refusal }
+    /// The reply to `body` as one element. `headers` are those that the operation asks for.
+    fn reply(s: Self, operation: str, headers: [solomonar.Fragment], body: solomonar.Fragment) -> str fails { Refusal }
     /// The detail of a fault that the operation declares, for the behaviour `fault`; `""` for none.
     fn declared(_: Self, _: str) -> str fails { Refusal } { "" }
+    /// The headers of the reply, as XML.
+    fn reply_headers(_: Self, _: str) -> str fails { Refusal } { "" }
 }
 
 pub struct Operation {
@@ -46,8 +48,8 @@ pub struct Operation {
     pub versions: Vec<solomonar.SoapVersion>
     pub request: solomonar.Name
     pub login: Login = .Open
-    /// A header block of the service's own.
-    pub header: Option<solomonar.Name> = .None
+    /// The header blocks of the service's own that a request has to have.
+    pub headers: Vec<solomonar.Name> = []
     /// Whether a request gets only the status 202.
     pub one_way: bool = false
 }
@@ -83,8 +85,9 @@ pub fn read<T: solomonar.Xml + solomonar.Message>(f: solomonar.Fragment) -> T fa
 }
 
 /// The header that an operation asks for. The server has looked that it is there.
-pub fn read_header<T: solomonar.Xml + solomonar.Message>(f: Option<solomonar.Fragment>) -> T fails { Refusal } {
-    read<T>(f ?? { fail .Sender { why: "no ${solomonar.Message.element<T>().local} header" } })?
+pub fn read_header<T: solomonar.Xml + solomonar.Message>(headers: [solomonar.Fragment]) -> T fails { Refusal } {
+    for h in headers { if h.name == solomonar.Message.element<T>() { return read<T>(h)? } }
+    fail .Sender { why: "no ${solomonar.Message.element<T>().local} header" }
 }
 
 /// A reply as XML, or the refusal that stands in its place.
@@ -130,17 +133,13 @@ pub fn answer<S: Service>(s: S, r: Request, now: std.time.Timestamp, mut memory:
     if fits.is_empty() { return fault(v, .Client, "unknown action") }
     let o = choose(fits, e)
     if o.login is .Basic { user, password } { check_basic(r.header("authorization"), user, password) catch { Denied { why, .. } => return plain(401, "$why\n") } }
-    let known: Vec<solomonar.Name> = []
-    if o.header is .Some(name) { known.push(name.clone()) }
+    let known = o.headers.clone()
     if o.login is .Token { .. } { known.push(solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" }) }
     if !e.not_understood(known).is_empty() { return fault(v, .MustUnderstand, "a header is not understood") }
     if o.login is .Token { user, password } { check_token(e, user, password, now, mut memory) catch { Denied { code, why } => return fault(v, .Security { code: code.clone() }, why) } }
-    let header: Option<solomonar.Fragment> = .None
-    if o.header is .Some(name) {
-        header = block(e, name)
-        if header is .None { return fault(v, .Client, "no ${name.local} header") }
-    }
-    let body = s.reply(o.name, header, items[0]) catch {
+    let headers: Vec<solomonar.Fragment> = []
+    for name in o.headers { headers.push(block(e, name) ?? { return fault(v, .Client, "no ${name.local} header") }) }
+    let body = s.reply(o.name, headers, items[0]) catch {
         Refusal.Sender { why } => return fault(v, .Client, why)
         Refusal.Receiver { why } => return fault(v, .Server, why)
         Refusal.Declared { why, detail } => return fault(v, .Client, why, detail)
@@ -150,7 +149,8 @@ pub fn answer<S: Service>(s: S, r: Request, now: std.time.Timestamp, mut memory:
         let detail = s.declared(o.name) catch { e => return fault(v, .Server, "the detail cannot be written: $e") }
         return fault(v, .Server, "asked to fail: <${o.name}>", detail)
     }
-    behave(steps[steps.len() - 1], o, v, body, now)
+    let own = s.reply_headers(o.name) catch { e => return fault(v, .Server, "a header cannot be written: $e") }
+    behave(steps[steps.len() - 1], o, v, own, body, now)
 }
 
 /// Operations can share an element and an action, and differ in their header or login. The first one whose
@@ -158,7 +158,8 @@ pub fn answer<S: Service>(s: S, r: Request, now: std.time.Timestamp, mut memory:
 priv fn choose(fits: [Operation], e: solomonar.Envelope) -> Operation {
     let secured = block(e, solomonar.Name { uri: solomonar.WSSE_NS, local: "Security" }) is .Some(_)
     for o in fits {
-        let has = if o.header is .Some(name) { block(e, name) is .Some(_) } else { true }
+        let has = true
+        for name in o.headers { has = has && block(e, name) is .Some(_) }
         if has && secured == (o.login is .Token { .. }) { return o.clone() }
     }
     fits[0].clone()
@@ -170,8 +171,8 @@ priv fn block(e: solomonar.Envelope, name: solomonar.Name) -> Option<solomonar.F
 }
 
 /// The reply, spoiled as the last step of the path says.
-priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, body: str, now: std.time.Timestamp) -> Reply {
-    let ok = if o.one_way { Reply { status: 202, content_type: "", body: [] } } else { soap(v, 200, envelope(v, header_of(o.login is .Token { .. }, now), body)) }
+priv fn behave(behaviour: str, o: Operation, v: solomonar.SoapVersion, own: str, body: str, now: std.time.Timestamp) -> Reply {
+    let ok = if o.one_way { Reply { status: 202, content_type: "", body: [] } } else { soap(v, 200, envelope(v, "${header_of(o.login is .Token { .. }, now)}$own", body)) }
     match behaviour {
         "html" => Reply { status: 503, content_type: "text/html", body: std.bytes.of_str("<!DOCTYPE html><html><body>Down for repairs</body></html>") }
         "error-status" => Reply { status: 500, ..ok }

@@ -23,13 +23,13 @@ impl soapserver.Service for Meters {
             "open" => [open]
             "basic" => [soapserver.Operation { login: .Basic { user: USER, password: PASSWORD }, ..open }]
             "token" => [soapserver.Operation { login: .Token { user: USER, password: PASSWORD }, ..open }]
-            "header" => [soapserver.Operation { header: .Some(solomonar.Name { uri: NS, local: "Login" }), ..open }]
+            "header" => [soapserver.Operation { headers: [solomonar.Name { uri: NS, local: "Login" }], ..open }]
             _ => []
         }
     }
 
-    fn reply(_: Meters, _: str, header: Option<solomonar.Fragment>, body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
-        if header is .Some(h) {
+    fn reply(_: Meters, _: str, headers: [solomonar.Fragment], body: solomonar.Fragment) -> str fails { soapserver.Refusal } {
+        for h in headers {
             if texts(h) != .Some([("User", USER), ("Password", PASSWORD)]) { fail .Sender { why: "wrong user name or password" } }
         }
         let asked = texts(body) ?? { fail .Sender { why: "not a ReadMeter" } }
