@@ -7,6 +7,10 @@ pub struct Endpoint {
     pub url: str
     pub version: SoapVersion
     pub auth: Auth = .Anonymous
+    /// More HTTP headers for each request, such as a gateway's key or `Authorization: Bearer ..`. The values are never
+    /// shown. Those that SOAP or HTTP itself needs cannot be set here.
+    /// Do not put `http.Client.Redirects` under a call with these: it may pass a key it does not know to another host.
+    pub headers: Vec<(str, std.Redacted<str>)> = []
     pub timeout: http.ClientTimeout = http.ClientTimeout.default()
     /// `max_bytes` also bounds what is read from the network.
     pub limits: Limits = Limits {}

@@ -134,7 +134,9 @@ Everything written back was valid, and booleans, numbers and base64 kept their v
 - `send` is for operations without a reply. It takes any 2xx with an empty body, and an envelope with an empty Body, as
   some servers send. Anything in the Body is an error: the WSDL would be wrong about the operation. For `call`, a 202
   with no body is still `NotSoap`.
-- Not there yet: caller-supplied request headers, and quirks, which wait for a real server to show one.
+- `Endpoint.headers` adds HTTP headers to each request. Their values count as secrets, also without a first word such as
+  `Bearer`. A name that SOAP or HTTP itself needs, or one that is there already, is `BadHeader`, and nothing is sent.
+- Not there yet: quirks, which wait for a real server to show one.
 
 ## How the call layer was checked
 

@@ -174,6 +174,29 @@ test "secrets stay out of everything printed" {
     }
 }
 
+priv fn with(headers: [(str, str)], auth: Auth = .Anonymous) -> Endpoint {
+    Endpoint { headers: [(n.clone(), std.Redacted.new(v.clone())) for (n, v) in headers], ..at(.V11, auth) }
+}
+
+test "the caller's own HTTP headers" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        answer(200, "text/xml", env(.V11, REPLY))
+        let e = with([("X-Api-Key", "k3y&9"), ("Authorization", "Bearer t0k3n")])
+        assert ask(e) is .Ok(_) && !"$e".contains("k3y")
+        let h = last_request().headers.clone()
+        assert h.get("x-api-key") == .Some("k3y&9") && h.get("Authorization") == .Some("Bearer t0k3n") && h.get("SOAPAction") == .Some("\"urn:GetMeter\"")
+        let shown = "${failure(e, 500, "text/html", "<html>k3y&9 k3y&amp;9 Bearer t0k3n, t0k3n</html>")}"
+        assert shown.contains("<REDACTED> <REDACTED> <REDACTED>, <REDACTED>") && !shown.contains("t0k3n")
+        // Not sent: what would change the message, and what HTTP cannot carry.
+        let before = http.ClientStubCtrl.requests().len()
+        for (name, value) in [("content-type", "text/html"), ("SoapAction", "x"), ("Host", "h"), ("Content-Length", "1"), ("Transfer-Encoding", "chunked"), ("X-A", "s3cret\r\nX-B: 1"), ("X-A", "s3cret\n"), ("X A", "s3cret"), ("X:A", "s3cret"), ("", "s3cret")] {
+            assert ask(with([(name.clone(), value.clone())])) is .Err(bad) && bad is .BadHeader { name: n } && n == name && bad.sent() is .No && !"$bad".contains("s3cret")
+        }
+        assert ask(with([("authorization", "Bearer x")], basic("ana"))) is .Err(.BadHeader { .. })
+        assert http.ClientStubCtrl.requests().len() == before
+    }
+}
+
 @derive(Show, Xml)
 @solomonar.Xml(ns: "urn:example:meters")
 pub struct Login {
